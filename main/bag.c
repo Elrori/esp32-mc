@@ -86,9 +86,9 @@ void bag_hud(uint16_t *v,int w,const Pack *p,int slot,int status)
 }
 
 static const char *const names[MAT_COUNT]={"AIR","GRASS","SOIL","STONE","SAND",
-    "LOG","PINE","LEAVES","WATER","BRICK","SNOW","ORE","KILN","SLAB","DOUBLE","TORCH"};
+    "LOG","PINE","LEAVES","WATER","BRICK","SNOW","ORE","KILN","SLAB","DOUBLE","TORCH","ICE"};
 static const uint16_t swatch[MAT_COUNT]={0,0x9686,0xb389,0xb5da,0xf6ca,0xd449,
-    0x344a,0xfce6,0x467f,0xf34a,0xffff,0xfca8,0x9cf3,0xbb47,0xf34a,0xffe7};
+    0x344a,0xfce6,0x467f,0xf34a,0xffff,0xfca8,0x9cf3,0xbb47,0xf34a,0xffe7,0x965f};
 
 void build_ui(uint16_t *v,int w,const BuildBar *bar,int row)
 {

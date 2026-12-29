@@ -19,7 +19,7 @@ typedef struct {
     Stats stats;
 } View;
 
-enum { SIDE_GRASS=FURNACE+1, LOG_END, PACK_END, TEXTURES=PACK_END+1 };
+enum { SIDE_GRASS=FURNACE+1, LOG_END, PACK_END, TEXTURES=PACK_END+2 };
 _Static_assert(LOG_END==14,"EMTX v1 tile IDs");
 static unsigned sun=255;
 static uint16_t original[4][TEXTURES][8];
@@ -66,7 +66,8 @@ void textures_init(void)
     static const int colors[TEXTURES][3]={
         {0,0,0},{125,183,66},{146,94,57},{133,132,143},{235,201,133},
         {115,70,43},{41,133,86},{239,150,37},{40,168,205},{181,130,95},
-        {224,242,247},{167,99,70},{95,87,83},{146,94,57}
+        {224,242,247},{167,99,70},{95,87,83},{146,94,57},
+        [ICE]={135,204,246}
     };
     sun=255;
     for (int m=0;m<TEXTURES;m++) {
@@ -85,6 +86,7 @@ void textures_init(void)
             if (m==COPPER) value=(r>>29)<2?7:1;
             if (m==LOG) value=(x+((r>>8)&1))%4+1;
             if (m==BRICK && (y%8==0 || (x+8*(y/8))%16==0)) value=0;
+            if (m==ICE && ((x+y)%13==0 || (2*x+y)%23==0)) value=7;
             if (m==WATER) value=((x/4+y*5)%11<2)?7:3;
             if (m==PINE || m==GOLD) value=(r>>15)&7;
             if (m==ROCK && ((x/4+y/3)%4==0)) value-=2;

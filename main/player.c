@@ -116,6 +116,7 @@ static void move(const World *w,Player *p,Motion m,bool hover,float lift)
         if (inside(floor_cell)) {
             int m=w->block[floor_cell[2]][floor_cell[0]][floor_cell[1]];
             if (m==SNOW) acc=.14f;
+            if (m==ICE) acc=.065f;
             if (m==SAND) { acc=.72f; v*=.84f; }
         }
     }

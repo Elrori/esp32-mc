@@ -10,6 +10,7 @@
 #include "freertos/task.h"
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 void sd_probe(void *arg);
 
@@ -232,6 +233,54 @@ static void altitude(uint16_t *pixels,int value,bool hover)
     }
 }
 
+#ifdef CONFIG_MC_WORLD_TEST
+// Only after a verified SD reload. Keep the production demo and journals intact.
+static void stress_route(World *w,World *stage,uint16_t *depth)
+{
+    daylight(255);
+    for (unsigned scene=10;scene<=14;scene++) {
+        int64_t begin=esp_timer_get_time();
+        if (scene<12) {
+            ESP_ERROR_CHECK(world_generate(w,scene==10?FOREST:CAVERN)?ESP_OK:ESP_FAIL);
+        } else {
+            memset(w->block,0,sizeof(w->block));
+            for (int z=0;z<SZ;z++) for (int x=0;x<SX;x++)
+                w->block[z][x][14]=w->block[z][x][21]=ROCK;
+            for (int z=7;z<SZ;z+=8) for (int x=7;x<SX;x+=8) w->block[z][x][15]=TORCH;
+            ESP_ERROR_CHECK((scene==12?mesh_reference(w):mesh_build(w))?ESP_OK:ESP_FAIL);
+        }
+        int64_t origin=esp_timer_get_time();
+        ESP_LOGI("route","scene=%u quads=%u mesh_us=%u",scene,w->count,(unsigned)(origin-begin));
+        unsigned edits=0,peak=0;
+        for (unsigned n=0;;n++) {
+            Frame f={.number=n,.scene=scene};
+            xQueueReceive(available,&f.pixels,portMAX_DELAY);
+            int64_t now=esp_timer_get_time();
+            float t=(now-origin)*.000001f;
+            if (scene==14 && edits<8 && t>.4f+.55f*edits) {
+                memcpy(stage->block,w->block,sizeof(w->block));
+                stage->block[31][31][15]=(edits&1)?TORCH:AIR;
+                ESP_ERROR_CHECK(mesh_update(stage,w,(int[]){31,15,31})?ESP_OK:ESP_FAIL);
+                World *tmp=w; w=stage; stage=tmp;
+                unsigned cost=(unsigned)(esp_timer_get_time()-now);
+                if (cost>peak) peak=cost;
+                edits++;
+            }
+            Camera c=scene<12?camera_path(scene==10?FOREST:CAVERN,t):
+                               (Camera){32,16.6f,32,1.256637f*t,-.22f};
+            f.stats=render(w,c,WIDTH,f.pixels,depth);
+            held_block(f.pixels,WIDTH,TORCH,0);
+            f.render_us=(unsigned)(esp_timer_get_time()-now);
+            xQueueSend(ready,&f,portMAX_DELAY);
+            vTaskDelay(1);
+            if (t>5.6f) break;
+        }
+        if (scene==14) ESP_LOGI("route","edits=%u peak_us=%u",edits,peak);
+    }
+    for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
+}
+#endif
+
 static void draw(void *arg)
 {
     World *w=heap_caps_malloc(sizeof(World),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
@@ -371,7 +420,8 @@ static void draw(void *arg)
                 ESP_ERROR_CHECK(pick(w,eyes(&player),5,&h) ? ESP_OK : ESP_FAIL);
                 ESP_ERROR_CHECK(pack.qty[SAND]==1 ? ESP_OK : ESP_FAIL);
                 ESP_LOGI("test","world replay changes=%u y=%d sand=%u",job.changes,(int)player.pos[1],pack.qty[SAND]);
-                tested=true;
+                xQueueSend(available,&f.pixels,portMAX_DELAY);
+                stress_route(w,stage,depth);
             }
         }
 #endif

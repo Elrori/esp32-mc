@@ -8,7 +8,7 @@ typedef struct { int32_t x,z; int16_t y; uint8_t mat; } Change;
 typedef struct {
     int x,y,z;
     uint32_t stamp;
-    uint8_t palette[16],bits,pages[4];
+    uint8_t palette[16],bits,pages[8];
 } SectionEntry;
 typedef struct {
     uint32_t seed,clock;

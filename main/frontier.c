@@ -8,7 +8,7 @@
 #include <string.h>
 #include <unistd.h>
 
-_Static_assert(WORLD_HEIGHT==384 && SECTION==16 && MAT_COUNT<=16,"MC2 layout");
+_Static_assert(WORLD_HEIGHT==384 && SECTION==16 && MAT_COUNT<=128,"MC2 layout");
 enum { RECORD=24 };
 static void put(uint8_t *b,uint32_t n)
 {
@@ -86,11 +86,13 @@ static bool replay(Frontier *f,bool legacy)
             c=(Change){x,z,b[16],b[17]};
             ok=b[18]=='M' && b[19]==1 && c.y>0 && c.y<32 && c.mat<COPPER;
         } else {
-            // Aligned X/Z origin and packed offsets: x4 z4 y9 material4.
+            // Aligned X/Z origin and packed offsets: x4 z4 y9 material4 or material7.
             unsigned v=get(b+16);
-            ok=(v>>21)==0x4d2 && x==floor16(x) && z==floor16(z);
+            bool wide=(v>>24)==0xa5;
+            ok=(wide || (v>>21)==0x4d2) && x==floor16(x) && z==floor16(z);
+            if (wide && ((v>>17)&127)<16) ok=false;
             c=(Change){x+(int)(v&15),z+(int)((v>>4)&15),
-                       MIN_Y+(int)((v>>8)&511),(v>>17)&15};
+                       MIN_Y+(int)((v>>8)&511),(v>>17)&(wide?127:15)};
         }
         if (!ok || get(b)!=f->seed || get(b+4)!=seq || crc(b,20)!=get(b+20) ||
             !valid(c) || seq>=MAX_CHANGES) { ok=false; break; }
@@ -141,7 +143,9 @@ bool frontier_append(Frontier *f,Change c)
         uint8_t b[RECORD];
         put(b,f->seed); put(b+4,seq);
         put(b+8,floor16(c.x)); put(b+12,floor16(c.z));
-        put(b+16,(0x4d2u<<21)|((unsigned)c.mat<<17)|((unsigned)(c.y-MIN_Y)<<8)|
+        // Preserve the old record byte-for-byte until a high ID is used.
+        unsigned tag=c.mat<16?(0x4d2u<<21):(0xa5u<<24);
+        put(b+16,tag|((unsigned)c.mat<<17)|((unsigned)(c.y-MIN_Y)<<8)|
                  (((unsigned)c.z&15)<<4)|((unsigned)c.x&15));
         put(b+20,crc(b,20));
         bool ok=write_record(f,seq,b,RECORD);
@@ -256,9 +260,12 @@ static SectionEntry *fetch(Frontier *f,int x,int y,int z)
     unsigned n=0;
     for (int i=0;i<4096;i++) {
         unsigned m=f->scratch[i];
-        if (!map[m]) { e->palette[n]=m; map[m]=++n; }
+        if (!map[m]) {
+            if (n==16) { n++; break; }
+            e->palette[n]=m; map[m]=++n;
+        }
     }
-    const unsigned bits=n==1?0:n<=2?1:n<=4?2:4;
+    const unsigned bits=n==1?0:n<=2?1:n<=4?2:n<=16?4:8;
     // A new entry isn't published until all pages are owned.
     while (f->used+bits>PAGES) {
         SectionEntry *p=NULL;
@@ -276,7 +283,9 @@ static SectionEntry *fetch(Frontier *f,int x,int y,int z)
         f->used++;
         memset(f->page[j],0,PAGE_SIZE);
     }
-    if (bits) for (int i=0;i<4096;i++) {
+    if (bits==8) {
+        for (int i=0;i<8;i++) memcpy(f->page[e->pages[i]],f->scratch+i*PAGE_SIZE,PAGE_SIZE);
+    } else if (bits) for (int i=0;i<4096;i++) {
         unsigned k=i*bits;
         f->page[e->pages[k>>12]][(k>>3)&511]|=(map[f->scratch[i]]-1)<<(k&7);
     }
@@ -291,7 +300,10 @@ static void expand(Frontier *f,World *w,int x,int y,int z,int ox,int oy,int oz)
     for (int j=0;j<16;j++) for (int i=0;i<16;i++) {
         uint8_t *col=w->block[z+j][x+i]+y;
         if (!bits) memset(col,e->palette[0],16);
-        else for (int k=0;k<16;k++) {
+        else if (bits==8) {
+            unsigned pos=cell(i,0,j);
+            memcpy(col,f->page[e->pages[pos/PAGE_SIZE]]+pos%PAGE_SIZE,16);
+        } else for (int k=0;k<16;k++) {
             unsigned p=cell(i,k,j)*bits;
             unsigned b=f->page[e->pages[p>>12]][(p>>3)&511];
             col[k]=e->palette[(b>>(p&7))&mask];

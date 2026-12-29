@@ -1,5 +1,6 @@
 #include "voxel.h"
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 static unsigned noise(unsigned x,unsigned z)
@@ -106,15 +107,44 @@ static void spread(World *w,int x,int y,int z,int value)
     }
 }
 
+// Any path through the edited cell is dark after eight steps. The
+// unchanged shell at distance 8 plus interior sources reconstructs the ball.
+static void relight(World *w,int cx,int cy,int cz)
+{
+    for (int pass=0;pass<2;pass++)
+    for (int dz=-8;dz<=8;dz++) for (int dx=-8;dx<=8;dx++) {
+        int z=cz+dz,x=cx+dx,r=8-abs(dx)-abs(dz);
+        if ((unsigned)x>=SX || (unsigned)z>=SZ) continue;
+        for (int dy=-r;dy<=r;dy++) {
+            int y=cy+dy;
+            if ((unsigned)y>=SY) continue;
+            bool shell=abs(dy)==r;
+            if (!pass) {
+                if (!shell) w->local[z][x][y]=0;
+            } else if (shell && w->local[z][x][y]>1) {
+                int value=w->local[z][x][y];
+                w->local[z][x][y]=0;
+                spread(w,x,y,z,value);
+            } else if (w->block[z][x][y]==TORCH) spread(w,x,y,z,8);
+        }
+    }
+}
+
 static void light_window(World *w,const World *src,const int cell[3])
 {
-    if (src) memcpy(w->above,src->above,sizeof(w->above));
-    if (src && !src->has_lights && w->block[cell[2]][cell[0]][cell[1]]!=TORCH) {
-        w->has_lights=false;
+    if (src) {
+        memcpy(w->above,src->above,sizeof(w->above));
         memcpy(w->roof,src->roof,sizeof(w->roof));
-        int x=cell[0],z=cell[2],h=SY;
+        int x=cell[0],y=cell[1],z=cell[2],h=SY;
+        int old=src->block[z][x][y],now=w->block[z][x][y];
         if (!w->above[z][x]) while (h && open_light(w->block[z][x][h-1])) h--;
         w->roof[z][x]=h;
+        w->has_lights=src->has_lights+(now==TORCH)-(old==TORCH);
+        if (src->has_lights) memcpy(w->local,src->local,sizeof(w->local));
+        else if (w->has_lights) memset(w->local,0,sizeof(w->local));
+        if (now==TORCH && old!=TORCH) spread(w,x,y,z,8);
+        else if (src->has_lights && (old==TORCH || open_light(old)!=open_light(now)))
+            relight(w,x,y,z);
         return;
     }
     w->has_lights=false;
@@ -125,7 +155,7 @@ static void light_window(World *w,const World *src,const int cell[3])
             int m=w->block[z][x][y];
             if (!h && !open_light(m)) h=y+1;
             if (m==TORCH) {
-                w->has_lights=true;
+                w->has_lights++;
                 spread(w,x,y,z,8);
             }
         }
@@ -151,15 +181,19 @@ static int exposure(const World *w,int x,int y,int z)
     if ((unsigned)x>=SX || (unsigned)z>=SZ) return 0;
     int sky=y>=w->roof[z][x] && !w->above[z][x];
     int local=w->has_lights && (unsigned)y<SY?w->local[z][x][y]:0;
-    return (sky?0:1) | (((local+1)/2)<<1);
+    // Dense rooms use fewer brightness bands, preserving shadow and reach.
+    int level=w->compact && local ? (local>=5?3:1) : (local+1)/2;
+    return (sky?0:1) | (level<<1);
 }
 
-bool mesh_update(World *w,const World *src,const int cell[3])
+static bool build(World *w,const World *src,const int cell[3],bool full)
 {
     _Static_assert(SX%SECTION==0 && SY%SECTION==0 && SZ%SECTION==0,"whole sections");
     const int size[]={SX,SY,SZ};
     uint16_t mask[SECTION][SECTION];
     light_window(w,src,cell);
+    w->compact=!full && w->has_lights>=32;
+    if (src && src->compact!=w->compact) src=NULL;
     w->count=w->exposed=0;
     w->groups=0;
     for (int oz=0;oz<SZ;oz+=SECTION)
@@ -257,4 +291,16 @@ Camera camera_path(int scene,float seconds)
     if (scene==CAVERN) { c.y=10; c.pitch=-.08f; }
     if (scene==PLAIN) c.y=10;
     return c;
+}
+
+bool mesh_update(World *w,const World *src,const int cell[3])
+{
+    return build(w,src,cell,false);
+}
+
+// Full four-band baseline for matched scene measurements.
+bool mesh_reference(World *w)
+{
+    memset(w->above,0,sizeof(w->above));
+    return build(w,NULL,NULL,true);
 }

@@ -144,6 +144,10 @@ static void light_stress(void)
         }
         printf("Torches=%d quads=%u peak=%u\n",n,w.count,peak);
     }
+    unsigned compact=w.count;
+    assert(mesh_reference(&w) && compact<w.count && !w.compact);
+    printf("Dense room full=%u compact=%u\n",w.count,compact);
+    assert(mesh_build(&w) && w.compact);
     // Alternate removal and replacement at section corners with overlapping light.
     for (int i=0;i<16;i++) {
         int x=15+16*((i/2)%3),z=15+16*(i/6);
@@ -158,6 +162,51 @@ static void light_stress(void)
     }
 }
 
+static void high_id(void)
+{
+    assert(frontier_open(&f,723,"."));
+    assert(frontier_append(&f,(Change){-1,0,319,ROCK}));
+    assert(frontier_append(&f,(Change){-1,0,319,ICE}));
+    assert(frontier_append(&f,(Change){1,-1,-63,ICE}));
+    assert(frontier_append(&f,(Change){0,0,318,TORCH}));
+    assert(frontier_open(&f,723,".") && f.count==4);
+    assert(frontier_window(&f,&w,-32,288,-32));
+    assert(w.block[32][31][31]==ICE && w.block[32][32][30]==TORCH);
+    assert(frontier_window(&f,&w,-32,-64,-32) && w.block[31][33][1]==ICE);
+    held_block(rgb,120,ICE,0);
+    assert(coast(ICE)>coast(SNOW));
+}
+
+static void check_edit(int x,int y,int z,int m)
+{
+    memcpy(stage.block,w.block,sizeof(w.block));
+    stage.block[z][x][y]=m;
+    assert(mesh_update(&stage,&w,(int[]){x,y,z}));
+    w.block[z][x][y]=m;
+    assert(mesh_build(&w) && w.count==stage.count && w.has_lights==stage.has_lights);
+    assert(!memcmp(stage.local,w.local,sizeof(w.local)));
+    assert(!memcmp(stage.shade,w.shade,w.count));
+    assert(!memcmp(stage.faces,w.faces,w.count*sizeof(Quad)));
+}
+
+static void seams(void)
+{
+    memset(&w,0,sizeof(w));
+    for (int i=0;i<31;i++) w.block[0][i][15]=TORCH;
+    assert(mesh_build(&w) && !w.compact);
+    check_edit(16,16,1,TORCH);
+    assert(w.compact);
+    check_edit(16,16,1,AIR);
+    assert(!w.compact);
+    check_edit(15,16,0,ROCK);
+    check_edit(15,16,0,AIR);
+    check_edit(0,15,0,AIR);
+    check_edit(0,15,0,TORCH);
+    check_edit(0,15,0,ROCK);
+    check_edit(63,31,63,TORCH);
+    check_edit(63,31,63,AIR);
+}
+
 int main(void)
 {
     transactions();
@@ -166,6 +215,7 @@ int main(void)
     build_defaults(&bar);
     bar.slot=6;
     assert(build_assign(&bar,DOUBLE_SLAB) && bar.blocks[6]==SLAB);
+    assert(build_assign(&bar,ICE));
     assert(build_save(&bar,"BUILD.BAR") && build_load(&restored,"BUILD.BAR"));
     assert(!memcmp(&bar,&restored,sizeof(bar)));
     FILE *fp=fopen("BUILD.BAR","r+b");
@@ -173,6 +223,8 @@ int main(void)
     assert(!build_load(&restored,"BUILD.BAR"));
     textures_init();
     effects();
+    high_id();
+    seams();
     light_stress();
     for (int width=120;width<=160;width+=40) {
         render(&w,(Camera){32,16,32,0,0},width,rgb,depth);

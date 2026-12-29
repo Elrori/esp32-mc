@@ -27,8 +27,10 @@ if mode: args+=['--sd','card.img'+os.environ.get('SD_ROUTE',',cs=15')]
 p=subprocess.Popen(args,
                    stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace')
 signal.signal(signal.SIGALRM, lambda *_: p.kill())
-signal.alarm(90 if mode else 150)
+signal.alarm(360 if mode=="reload" else 90 if mode else 150)
 samples=[]
+replayed=False
+routes=[]
 shifted=False
 play_fps=None
 try:
@@ -44,7 +46,18 @@ try:
             if 'cache: base_y=-16 ' in line: shifted=True
             if 'terrain: op=' in line and 'ok=1 disk=1 failed=0' not in line:
                 sys.exit('world I/O failed')
-            if (mode=='save' and shifted and 'stream: op=1 ' in line) or (mode=='reload' and 'world replay changes=1 y=7 sand=1' in line):
+            if mode=='reload':
+                if 'world replay changes=1 y=7 sand=1' in line: replayed=True
+                route=re.search(r'bench: scene=(1[0-4]) pattern=0 n=\d+ dma_fps=([\d.]+) p95_us=(\d+)',line)
+                if route:
+                    routes.append(int(route[1]))
+                    if float(route[2])<=24 or int(route[3])>=41667:
+                        print('::warning::Route outside frame budget',route[1],flush=True)
+                if 'route: edits=8 peak_us=' in line:
+                    if not replayed or routes!=list(range(10,15)): sys.exit('incomplete scene sweep')
+                    samples=[1]*3
+                    break
+            if mode=='save' and shifted and 'stream: op=1 ' in line:
                 samples=[1]*3
                 break
             continue

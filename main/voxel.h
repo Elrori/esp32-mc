@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 enum { SX=64, SY=32, SZ=64, SECTION=16, MAX_QUADS=32768, VIEW_H=120, MAX_W=160 };
-enum Material { AIR, GRASS, EARTH, ROCK, SAND, LOG, PINE, GOLD, WATER, BRICK, SNOW, COPPER, FURNACE, SLAB, DOUBLE_SLAB, TORCH, MAT_COUNT };
+enum Material { AIR, GRASS, EARTH, ROCK, SAND, LOG, PINE, GOLD, WATER, BRICK, SNOW, COPPER, FURNACE, SLAB, DOUBLE_SLAB, TORCH, ICE, MAT_COUNT };
 // Bottom-aligned solids. Mesh-only flags are never stored in the world.
 enum { UPPER_STRIP=128 };
 // Shape dimensions in sixteenths. A zero height entry denotes a full cell.
@@ -33,12 +33,14 @@ typedef struct {
     unsigned count, exposed;
     uint8_t above[SZ][SX],roof[SZ][SX];
     uint8_t local[SZ][SX][SY],shade[MAX_QUADS];
-    bool has_lights;
+    unsigned has_lights; // number of emitters in the active window
+    bool compact;
 } World;
 typedef struct { float x,y,z,yaw,pitch; } Camera;
 typedef struct { unsigned submitted, shaded; } Stats;
 
 bool mesh_build(World *world);
+bool mesh_reference(World *world);
 bool mesh_window(World *world);
 bool mesh_update(World *world,const World *previous,const int cell[3]);
 bool world_generate(World *world, int scene);
