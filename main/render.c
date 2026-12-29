@@ -165,7 +165,9 @@ static inline int first_pixel(float x,int limit)
 {
     if (x<=.5f) return 0;
     if (x>=limit+.5f) return limit;
-    return (int)ceilf(x-.5f);
+    float shifted=x-.5f;
+    int i=(int)shifted;
+    return i+(shifted>i);
 }
 
 // Interpolate inverse depth and texture/depth. Correct UV at most eight
@@ -180,7 +182,10 @@ static void span(View *v,int y,Edge l,Edge r,int mat,int light)
     float t=start+.5f-l.x;
     float z=l.z+dz*t, u=l.u+du*t, w=l.v+dv*t;
     int row=y*v->width;
-    if (end==start+1 && (int)(z*DEPTH_SCALE)<=v->depth[row+start]) return;
+    // A fully hidden two-pixel span needs no perspective correction.
+    if (end-start<=2 && (int)(z*DEPTH_SCALE)<=v->depth[row+start]) {
+        if (end==start+1 || (int)((z+dz)*DEPTH_SCALE)<=v->depth[row+start+1]) return;
+    }
     float scale=4096.f/z;
     int tx=(int)(u*scale),ty=(int)(w*scale);
     const uint8_t *tex=tiles[mat];
@@ -221,37 +226,39 @@ static void polygon(View *v,Vertex *p,int n,int mat,int light)
 {
     // Store one intersection per scanline, then walk the opposite edges.
     Edge sides[VIEW_H];
-    int left=0;
+    int scan[6];
     for (int i=0;i<n;i++) {
         float iz=1.f/p[i].z;
         p[i].x=v->width*.5f+p[i].x*FOCUS*iz;
         p[i].y=VIEW_H*.5f-p[i].y*FOCUS*iz;
+        scan[i]=first_pixel(p[i].y,VIEW_H);
         p[i].z=iz; p[i].u*=iz; p[i].v*=iz;
     }
+    // Clipped quads are convex. Visit ascending edges first, then descending.
     for (int pass=0;pass<2;pass++) {
         for (int i=0;i<n;i++) {
-            Vertex a=p[i],b=p[(i+1)%n];
-            if ((a.y>b.y)!=pass) continue;
-            if (pass) { Vertex tmp=a; a=b; b=tmp; }
-            int first=first_pixel(a.y,VIEW_H),last=first_pixel(b.y,VIEW_H);
+            int j=i+1==n?0:i+1;
+            int lo=pass?j:i, hi=pass?i:j;
+            int first=scan[lo],last=scan[hi];
             if (first>=last) continue;
+            Vertex a=p[lo],b=p[hi];
             float k=1.f/(b.y-a.y);
             Edge d={(b.x-a.x)*k,(b.z-a.z)*k,(b.u-a.u)*k,(b.v-a.v)*k};
             float t=first+.5f-a.y;
             Edge e={a.x+d.x*t,a.z+d.z*t,a.u+d.u*t,a.v+d.v*t};
             for (int y=first;y<last;y++) {
-                if (!pass) { sides[y]=e; left++; }
+                if (!pass) sides[y]=e;
                 else span(v,y,sides[y],e,mat,light);
                 e.x+=d.x; e.z+=d.z; e.u+=d.u; e.v+=d.v;
             }
         }
-        if (!left) return;
+
     }
 }
 
 static void face(View *v,const Quad *q)
 {
-    int d=q->axis, a=(d+1)%3, b=(d+2)%3;
+    int d=q->axis, a=d==2?0:d+1, b=d==0?2:d-1;
     if ((v->eye[d]-q->start[d])*q->sign<=0) return;
     float p[3];
     for (int i=0;i<3;i++) p[i]=q->start[i]-v->eye[i];
@@ -268,13 +275,14 @@ static void face(View *v,const Quad *q)
         fabsf(cy*v->cp-h0*v->sp)>z0*v->ky+bound) return;
     Vertex raw[4],clipped[6];
     unsigned outside=31;
+    float half=v->width*.5f/FOCUS;
     for (int i=0;i<4;i++) {
         float u=(i==1 || i==2)?q->du:0, w=(i>=2)?q->dv:0;
         p[a]=q->start[a]-v->eye[a]+u;
         p[b]=q->start[b]-v->eye[b]+w;
         float h=p[0]*v->sy+p[2]*v->cy;
         float x=p[0]*v->cy-p[2]*v->sy, y=p[1]*v->cp-h*v->sp, z=p[1]*v->sp+h*v->cp;
-        float mx=z*(v->width*.5f/FOCUS), my=z*(VIEW_H*.5f/FOCUS);
+        float mx=z*half, my=z*(VIEW_H*.5f/FOCUS);
         outside&=(z<NEAR_PLANE)|((x < -mx)<<1)|((x>mx)<<2)|((y < -my)<<3)|((y>my)<<4);
         raw[i]=(Vertex){x,y,z,a==1?w:u,a==1?u:w};
     }
@@ -365,4 +373,56 @@ void marker(Camera c,int width,uint16_t *pixels,const uint16_t *depth,
         int k=j*width+i;
         if (depth[k]<DEPTH_SCALE/d) pixels[k]=abs(i-u)==r || abs(j-v)==r?0xffff:color;
     }
+}
+
+// Overlay one targeted face. Clip each line before projection, then walk the
+// dominant screen axis. Interpolate reciprocal depth just like the opaque pass.
+static void stroke(int width,uint16_t *pixels,const uint16_t *buffer,Vertex a,Vertex b,uint16_t ink)
+{
+    if (a.z<NEAR_PLANE && b.z<NEAR_PLANE) return;
+    if (a.z<NEAR_PLANE) a=mix(a,b,(NEAR_PLANE-a.z)/(b.z-a.z));
+    if (b.z<NEAR_PLANE) b=mix(b,a,(NEAR_PLANE-b.z)/(a.z-b.z));
+    float iz=1.f/a.z,jz=1.f/b.z;
+    float x=width*.5f+a.x*FOCUS*iz,y=VIEW_H*.5f-a.y*FOCUS*iz;
+    float dx=b.x*FOCUS*jz-a.x*FOCUS*iz,dy=a.y*FOCUS*iz-b.y*FOCUS*jz;
+    int steps=(int)ceilf(fmaxf(fabsf(dx),fabsf(dy)));
+    if (!steps) return;
+    float dz=(jz-iz)*DEPTH_SCALE/steps;
+    float depth=iz*DEPTH_SCALE;
+    dx/=steps; dy/=steps;
+    for (int i=0;i<=steps;i++,x+=dx,y+=dy,depth+=dz) {
+        if (x<0 || y<0 || x>=width || y>=VIEW_H) continue;
+        int k=(int)y*width+(int)x;
+        // Require an existing surface. Allow half a pixel's depth slope.
+        if (buffer[k] && buffer[k]<=depth+depth*.012f+2) pixels[k]=ink;
+    }
+}
+
+void target_face(Camera c,int width,uint16_t *pixels,const uint16_t *depth,
+                 const int cell[3],const int normal[3],unsigned cracks)
+{
+    int d=normal[0]?0:normal[1]?1:normal[2]?2:-1;
+    if (d<0) return;
+    int a=(d+1)%3,b=(d+2)%3;
+    float sy=sinf(c.yaw),cy=cosf(c.yaw),sp=sinf(c.pitch),cp=cosf(c.pitch);
+    float p[]={cell[0]-c.x,cell[1]-c.y,cell[2]-c.z};
+    if (normal[d]>0) p[d]++;
+    static const uint8_t uv[][2]={
+        {0,0},{16,0},{16,16},{0,16},
+        {8,8},{6,6},{7,4},{4,1},{10,9},{13,8},{15,10},{7,11},{4,13},{8,15},{12,4}
+    };
+    static const uint8_t edges[][2]={
+        {0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{4,8},{8,9},{9,10},
+        {4,11},{11,12},{11,13},{8,14}
+    };
+    Vertex points[15];
+    for (int i=0;i<(cracks?15:4);i++) {
+        float q[]={p[0],p[1],p[2]};
+        q[a]+=(uv[i][0]+.25f)/16.5f;
+        q[b]+=(uv[i][1]+.25f)/16.5f;
+        float h=q[0]*sy+q[2]*cy;
+        points[i]=(Vertex){q[0]*cy-q[2]*sy,q[1]*cp-h*sp,q[1]*sp+h*cp,0,0};
+    }
+    for (unsigned i=0;i<4+(cracks>10?10:cracks);i++)
+        stroke(width,pixels,depth,points[edges[i][0]],points[edges[i][1]],i<4?0xffec:0x1082);
 }

@@ -6,7 +6,8 @@ base=${1:-e9868a353d88b6dc7af212314669c91ffc7a4b42}
 mkdir -p out
 git show "$base:main/voxel.h" > out/voxel.h
 git show "$base:main/render.c" > out/previous.c
-gcc -std=c11 -O2 -Imain -Dtextures_init=reference_init -Drender=reference \
+gcc -std=c11 -O2 -Imain -Dtextures_init=reference_init -Drender=reference -Dtarget_face=old_target_face \
+    -Dmarker=old_marker -Ddaylight=old_daylight -Dtextures_load=old_load \
     -c out/previous.c -o out/previous.o
 gcc -std=c11 -O2 -Imain main/world.c main/render.c tests/compare-render.c \
     out/previous.o -lm -o out/compare

@@ -27,15 +27,20 @@ if mode: args+=['--sd','card.img'+os.environ.get('SD_ROUTE',',cs=15')]
 p=subprocess.Popen(args,
                    stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace')
 signal.signal(signal.SIGALRM, lambda *_: p.kill())
-signal.alarm(45 if mode else 150)
+signal.alarm(90 if mode else 150)
 samples=[]
 shifted=False
+play_fps=None
 try:
     for line in p.stdout:
         print(line.rstrip(),flush=True)
         if re.search(r'panic.ed|Guru Meditation|abort\(\) was called|assert failed',line):
             sys.exit('guest panic')
         if mode:
+            play=re.search(r'scene=4 pattern=0 n=\d+ dma_fps=([\d.]+) p95_us=(\d+)',line)
+            if play:
+                play_fps=float(play[1])
+                print('Survival turn DMA FPS (guest):',play_fps,'P95 us:',play[2],flush=True)
             if 'cache: base_y=-16 ' in line: shifted=True
             if 'terrain: op=' in line and 'ok=1 disk=1 failed=0' not in line:
                 sys.exit('world I/O failed')
@@ -51,6 +56,8 @@ finally:
     p.kill()
     p.wait()
 if len(samples)!=3: sys.exit('incomplete emulator benchmark')
+if mode=='save' and not play_fps: sys.exit('missing survival turn benchmark')
 if mode: sys.exit(0)
+if min(samples)<=24: print('::warning::Valley window at or below 24 FPS')
 print('Guest DMA FPS (not hardware):',samples)
 PY

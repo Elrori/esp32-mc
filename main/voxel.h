@@ -31,3 +31,5 @@ void daylight(unsigned level);
 void marker(Camera c,int width,uint16_t *pixels,const uint16_t *depth,
             float x,float y,float z,uint16_t color);
 Stats render(const World *world, Camera camera, int width, uint16_t *color, uint16_t *depth);
+void target_face(Camera camera,int width,uint16_t *pixels,const uint16_t *depth,
+                 const int cell[3],const int normal[3],unsigned cracks);

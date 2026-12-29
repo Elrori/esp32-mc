@@ -73,17 +73,34 @@ static void slide(const World *w,Player *p,int axis)
     }
 }
 
+bool player_wet(const World *w,const Player *p)
+{
+    int y=(int)floorf(p->pos[1]+.2f);
+    if ((unsigned)y>=SY) return false;
+    for (int i=-1;i<=1;i+=2) for (int j=-1;j<=1;j+=2) {
+        int x=(int)floorf(p->pos[0]+.27f*i),z=(int)floorf(p->pos[2]+.27f*j);
+        if ((unsigned)x<SX && (unsigned)z<SZ && w->block[z][x][y]==WATER) return true;
+    }
+    return false;
+}
+
 static void move(const World *w,Player *p,Motion m,bool hover,float lift)
 {
     p->yaw=remainderf(p->yaw+m.turn*DT*2.1f,6.2831853f);
     p->pitch=fmaxf(-1.48f,fminf(1.48f,p->pitch+m.tilt*DT*1.6f));
-    float v=4.f/fmaxf(1.f,sqrtf(m.forward*m.forward+m.side*m.side));
+    bool wet=!hover && player_wet(w,p);
+    float v=(wet?2.1f:4.f)/fmaxf(1.f,sqrtf(m.forward*m.forward+m.side*m.side));
     float s=sinf(p->yaw),c=cosf(p->yaw),acc=p->grounded?.55f:.13f;
+    if (wet) acc=.22f;
     p->speed[0]+=acc*(v*(m.forward*s+m.side*c)-p->speed[0]);
     p->speed[2]+=acc*(v*(m.forward*c-m.side*s)-p->speed[2]);
-    if (p->grounded && m.jump) p->speed[1]=8.f;
-    p->speed[1]=fmaxf(-25.f,p->speed[1]-21.f*DT);
     if (hover) p->speed[1]=lift*6.f;
+    else if (wet) {
+        p->speed[1]=p->speed[1]*.8f+(m.jump?.75f:-.32f);
+    } else {
+        if (p->grounded && m.jump) p->speed[1]=8.f;
+        p->speed[1]=fmaxf(-25.f,p->speed[1]-21.f*DT);
+    }
     p->grounded=false;
     slide(w,p,1);
     slide(w,p,0);

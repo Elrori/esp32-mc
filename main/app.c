@@ -253,6 +253,7 @@ static void draw(void *arg)
     unsigned worst=0;
 #ifdef CONFIG_MC_WORLD_TEST
     bool tested=false;
+    int64_t tour=0;
 #endif
     Player player={0};
     unsigned material=BRICK;
@@ -327,14 +328,21 @@ static void draw(void *arg)
         if (!busy && !exploring && number>5) { keys=A; pressed=START; }
         if (!busy && exploring && !tested) {
             ESP_ERROR_CHECK(disk && !fault ? ESP_OK : ESP_FAIL);
-            player.pitch=-1.48f;
-            if (job.kind==CHANGE) {
+            // One complete DMA window with HUD, turning and target feedback.
+            if (!tour) tour=now;
+            if (!job.changes && now-tour<5400000) {
+                keys=RIGHT;
+                player.pitch=-.60f;
+            } else if (job.kind==CHANGE) {
                 ESP_ERROR_CHECK(job.ok ? ESP_OK : ESP_FAIL);
                 tested=true;
             } else if (!job.changes) {
+                player.yaw=3.14159265f;
+                player.pitch=-1.48f;
                 keys=L;
             } else {
                 Hit h;
+                player.pitch=-1.48f;
                 ESP_ERROR_CHECK(pick(w,eyes(&player),5,&h) ? ESP_OK : ESP_FAIL);
                 ESP_ERROR_CHECK(pack.qty[SAND]==1 ? ESP_OK : ESP_FAIL);
                 ESP_LOGI("test","world replay changes=%u y=%d sand=%u",job.changes,(int)player.pos[1],pack.qty[SAND]);
@@ -446,13 +454,15 @@ static void draw(void *arg)
                     Motion m={modifier?0:drive,modifier?steer:0,
                               modifier?0:steer,modifier?drive:0,jump};
                     if (survival && !pack.food) { m.forward*=.55f; m.side*=.55f; }
+                    bool wet=!hover && player_wet(w,&player);
+                    if (wet && !modifier && (keys&A)) m.jump=true;
                     if (exploring && hover) {
                         float lift=modifier?((keys&(UP|DOWN|LEFT|RIGHT|A))?0:-1):!!(keys&A);
                         player_hover(w,&player,m,lift);
                     } else player_step(w,&player,m);
                     if (survival) {
                         float feet=oy+player.pos[1];
-                        if (feet>peak) peak=feet;
+                        if (wet || feet>peak) peak=feet;
                         if (player.grounded) {
                             if (fall_damage(&state.life,peak-feet)) hurt=true;
                             if (!state.life.hp) dead=true;
@@ -462,6 +472,8 @@ static void draw(void *arg)
                     jump=false;
                     debt-=50000;
                 }
+                camera=eyes(&player);
+                selected=pick(w,camera,5.f,&target);
                 if (exploring && !busy) {
                     int dx=frontier_shift(player.pos[0]), dz=frontier_shift(player.pos[2]);
                     int dy=frontier_vertical(oy,player.pos[1]);
@@ -473,10 +485,9 @@ static void draw(void *arg)
                     int take=survival && now>=pick_after?pickup_index(&state,&player,ox,oy,oz):-1;
                     bool dig=!!(pressed&L);
                     if (survival) {
-                        Hit h;
-                        bool aiming=(keys&L) && !(pressed&R) && pick(w,eyes(&player),5,&h);
-                        dig=mine_tick(&mining,&pack,aiming?&h:NULL,(int)(dt*1000));
-                        if (dig && aiming && (h.material==ROCK || h.material==COPPER))
+                        bool aiming=(keys&L) && !(pressed&R) && selected;
+                        dig=mine_tick(&mining,&pack,aiming?&target:NULL,(int)(dt*1000));
+                        if (dig && aiming && (target.material==ROCK || target.material==COPPER))
                             pick_after=now+100000;
                     }
                     if (survival && hurt && !dead) {
@@ -503,12 +514,11 @@ static void draw(void *arg)
                     int64_t edit_start=esp_timer_get_time();
                     if (edit(w,stage,&player,(pressed&R)!=0,material)) {
                         World *tmp=w; w=stage; stage=tmp;
+                        selected=pick(w,camera,5.f,&target);
                         ESP_LOGI("edit","mesh_us=%u quads=%u",
                                  (unsigned)(esp_timer_get_time()-edit_start),w->count);
                     }
                 }
-                camera=eyes(&player);
-                selected=pick(w,camera,5.f,&target);
             } else {
                 if (keys&255u) automatic=false;
                 if (automatic) camera=camera_path(scene,(now-origin)*.000001f);
@@ -518,6 +528,11 @@ static void draw(void *arg)
             daylight(survival?sunlight(state.life.clock):255);
             f.stats=render(w,camera,WIDTH,f.pixels,depth);
             if (walking) {
+                if (selected) {
+                    unsigned cracks=survival && mining.required?
+                        1+9*mining.elapsed/mining.required:0;
+                    target_face(camera,WIDTH,f.pixels,depth,target.cell,target.normal,cracks);
+                }
                 if (exploring) {
                     altitude(f.pixels,oy+(int)floorf(player.pos[1]),hover);
                     uint16_t state=busy?0xffe0:fault?0xf800:disk?0x07e0:0x07ff;
