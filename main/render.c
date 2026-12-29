@@ -448,6 +448,18 @@ Stats render(const World *world,Camera camera,int width,uint16_t *color,uint16_t
             }
         }
     }
+    SandSlide s=world->slide;
+    if (s.count) {
+        // Translate the eye in the column's local frame. Six surfaces
+        // share the terrain depth buffer, including at section boundaries.
+        v.eye[1]-=sand_offset(s);
+        int shade=world->above[s.z][s.x] || world->roof[s.z][s.x]>s.y+s.count;
+        for (int d=0;d<3;d++) for (int sign=-1;sign<=1;sign+=2) {
+            Quad q={{s.x,s.y,s.z},d,d==0?s.count:1,d==2?s.count:1,SAND,sign};
+            if (sign>0) q.start[d]+=d==1?s.count:1;
+            face(&v,&q,shade);
+        }
+    }
     return v.stats;
 }
 
@@ -504,16 +516,20 @@ void target_face(Camera c,int width,uint16_t *pixels,const uint16_t *depth,
     float inset=shape_of(material).inset/16.f;
     p[0]+=inset; p[2]+=inset;
     if (normal[d]>0) p[d]+=d==1?block_height(material):1-2*inset;
+    // Branch from the impact outward. Every stage extends existing fissures.
     static const uint8_t uv[][2]={
-        {0,0},{16,0},{16,16},{0,16},
-        {8,8},{6,6},{7,4},{4,1},{10,9},{13,8},{15,10},{7,11},{4,13},{8,15},{12,4}
+        {0,0},{16,0},{16,16},{0,16},{8,8},{6,7},{7,5},{5,4},{4,1},
+        {10,9},{13,8},{15,10},{7,11},{4,12},{3,15},{9,13},{8,16},
+        {11,6},{12,3},{15,2},{3,7},{1,5},{12,12},{14,14},{1,11},{9,2}
     };
     static const uint8_t edges[][2]={
-        {0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{4,8},{8,9},{9,10},
-        {4,11},{11,12},{11,13},{8,14}
+        {0,1},{1,2},{2,3},{3,0},
+        {4,5},{4,9},{5,6},{4,12},{9,10},{6,7},{12,13},{9,17},
+        {10,11},{5,20},{12,15},{7,8},{17,18},{13,14},{9,22},{20,21},
+        {15,16},{18,19},{22,23},{13,24},{6,25}
     };
-    Vertex points[15];
-    for (int i=0;i<(cracks?15:4);i++) {
+    Vertex points[sizeof(uv)/sizeof(uv[0])];
+    for (unsigned i=0;i<(cracks?sizeof(uv)/sizeof(uv[0]):4);i++) {
         float q[]={p[0],p[1],p[2]};
         q[a]+=(uv[i][0]+.25f)/16.5f;
         q[b]+=(uv[i][1]+.25f)/16.5f;
@@ -526,7 +542,7 @@ void target_face(Camera c,int width,uint16_t *pixels,const uint16_t *depth,
         points[i]=(Vertex){q[0]*cy-q[2]*sy,q[1]*cp-h*sp,q[1]*sp+h*cp,0,0};
     }
     uint16_t outline=(material==SAND || material==SNOW)?0x2145:0xffec;
-    for (unsigned i=0;i<4+(cracks>10?10:cracks);i++)
+    for (unsigned i=0;i<4+(cracks>10?10:cracks)*2+(cracks>=10);i++)
         stroke(width,pixels,depth,points[edges[i][0]],points[edges[i][1]],i<4?outline:0x1082);
 }
 
@@ -590,4 +606,57 @@ void fragments(Camera c,int width,uint16_t *pixels,const uint16_t *depth,Debris 
                 pixels[k]=sample_tile(mat,2+i%2,i*3+j%2,i*7+j/2);
         }
     }
+}
+
+// A gloved fist and cuff, or the automatically selected pick. Pivot the
+// shaft around the wrist, moving the head through an arc toward the target.
+void strike_hand(uint16_t *pixels,int width,int tool,float swing)
+{
+    int x0=width-21-(int)(swing*(width/2-31)),y0=88-(int)(17*swing);
+    if (tool>0 && tool<=3) {
+        float angle=1.24f*swing-.33f;
+        float s=sinf(angle),c=cosf(angle);
+        const uint16_t head[]={0,0xe50c,0xd6db,0xfba6};
+        for (int t=0;t<=24;t++) for (int u=-12;u<=12;u++) {
+            int edge=abs(u),blade=20-edge*edge/24;
+            bool metal=t>=blade && t<=blade+3-edge/4;
+            if (!metal && (edge>1 || t>22)) continue;
+            int x=x0+(int)roundf(u*c-t*s),y=y0-(int)roundf(t*c+u*s);
+            if ((unsigned)x>=(unsigned)(width-1) || (unsigned)y>=VIEW_H-1) continue;
+            uint16_t color=metal?head[tool]:0xa3a5;
+            if (metal?t==blade:u==1) color=(color>>1)&0x7bef;
+            pixels[y*width+x]=pixels[y*width+x+1]=pixels[(y+1)*width+x]=color;
+        }
+    }
+    // Tapered sleeve, leather glove, knuckles and thumb.
+    for (int y=VIEW_H-1;y>=y0-8;y--) {
+        int t=y-y0;
+        int center=x0+(t>4?(t-4)*(width+2-x0)/(VIEW_H-y0-4):0);
+        int half=t<0?9+t/3:t<8?9:8+t/7;
+        for (int i=-half;i<=half;i++) {
+            int x=center+i;
+            if ((unsigned)x>=(unsigned)width) continue;
+            uint16_t ink;
+            if (t<6) {
+                ink=t<-4?0xf650:i<3?0xc426:0x82c4;
+                if (t<0 && (i+9)%4==0) ink=0x82c4;
+                if (i<-4 && t>=-2 && t<4) ink=0xe56b;
+            } else if (t<10) ink=i<4?0xf76f:0xb566;
+            else ink=i<0?0x348f:i<6?0x2350:0x1229;
+            pixels[y*width+x]=abs(i)==half?0x18c3:ink;
+        }
+    }
+}
+
+// Small impacts on the near side of the face. Only a successful commit
+// emits the larger burst from the centre of the removed block.
+void strike_chips(Camera c,int width,uint16_t *pixels,const uint16_t *depth,
+                  float distance,int material,int elapsed)
+{
+    int phase=elapsed%240;
+    if (phase<96 || distance<.3f) return;
+    float d=distance-.11f,h=d*cosf(c.pitch);
+    Debris chips={c.x+h*sinf(c.yaw),c.y+d*sinf(c.pitch),c.z+h*cosf(c.yaw),
+                  (phase-96)*.001f,material};
+    fragments(c,width,pixels,depth,chips);
 }

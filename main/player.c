@@ -246,9 +246,12 @@ bool stage_edit(const World *src,World *stage,const Player *p,bool place,uint8_t
         uint8_t *dst=stage->block[z][x];
         memset(dst+bottom,SAND,top-y);
         memset(dst+bottom+top-y,AIR,y-bottom+1);
-        memcpy(stage->above,src->above,sizeof(stage->above));
-        return !blocked(stage,p->pos) && mesh_window(stage);
+        return !blocked(stage,p->pos) && mesh_slide(stage,src,
+            (SandSlide){x,bottom,z,top-y,y-bottom+1,0});
     }
     stage->block[z][x][bottom]=mat;
+    if (mat==SAND && bottom<y)
+        return !blocked(stage,p->pos) && mesh_slide(stage,src,
+            (SandSlide){x,bottom,z,1,y-bottom,0});
     return !blocked(stage,p->pos) && mesh_update(stage,src,h.cell);
 }

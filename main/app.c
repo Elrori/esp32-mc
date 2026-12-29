@@ -309,7 +309,8 @@ static void draw(void *arg)
     Survival state={0};
     Mining mining={0};
     Debris burst={0};
-    int64_t swing_start=-300000;
+    int64_t swing_start=-300000,next_dig=0;
+    bool sampled=false;
     float peak=0;
     bool hurt=false,dead=false;
     int64_t day_us=0,pick_after=0;
@@ -320,6 +321,7 @@ static void draw(void *arg)
 #ifdef CONFIG_MC_WORLD_TEST
     bool tested=false;
     int64_t tour=0;
+    unsigned strikes=0;
 #endif
     Player player={0};
     BuildBar bar;
@@ -344,6 +346,8 @@ static void draw(void *arg)
         if (busy && (unsigned)(now-last_frame)>worst) worst=(unsigned)(now-last_frame);
         if (busy && xQueueReceive(finished,&job,0)==pdTRUE) {
             busy=false;
+            if (job.kind==CHANGE) next_dig=now+120000;
+            mining=(Mining){0};
             disk=job.disk;
             fault=job.failed || (!job.ok && (job.kind==LOAD || job.kind==SHIFT));
             if (job.survival) {
@@ -352,14 +356,13 @@ static void draw(void *arg)
                 state=job.state;
                 if (job.kind==SHIFT) state.life=live_vitals;
                 if (job.status==STORAGE) pick_after=now+5000000;
-                mining=(Mining){0};
                 status=job.status;
                 notice_end=now+1400000;
             }
             if (job.ok && job.kind!=ACTION && job.kind!=SAVE_BAR) {
                 if (job.kind==LOAD || job.kind==SHIFT) burst=(Debris){0};
                 if (job.kind==CHANGE) {
-                    swing_start=now;
+                    if (job.place) swing_start=now;
                     Hit broken;
                     if (!job.place && pick(w,eyes(&job.player),5,&broken))
                         burst=(Debris){broken.cell[0]+.5f,
@@ -414,7 +417,8 @@ static void draw(void *arg)
                 keys=RIGHT;
                 player.pitch=-.60f;
             } else if (job.kind==CHANGE) {
-                ESP_ERROR_CHECK(job.ok ? ESP_OK : ESP_FAIL);
+                ESP_ERROR_CHECK(job.ok && strikes>=3 ? ESP_OK : ESP_FAIL);
+                ESP_LOGI("test","mining frames=%u",strikes);
                 tested=true;
             } else if (!job.changes) {
                 player.yaw=3.14159265f;
@@ -488,6 +492,7 @@ static void draw(void *arg)
             mining=(Mining){0};
         }
         if (pressed&START) {
+            mining=(Mining){0};
             scene=exploring?VALLEY:(scene+1)%SCENES;
             burst=(Debris){0};
             chooser=-1;
@@ -561,6 +566,7 @@ static void draw(void *arg)
                 continue;
             }
             if (exploring && !survival && chooser<0 && (pressed&SELECT) && (keys&B)) {
+                mining=(Mining){0};
                 chooser=0;
                 while (chooser+1<build_count() && build_choice(chooser)!=bar.blocks[bar.slot]) chooser++;
                 jump=false;
@@ -596,6 +602,9 @@ static void draw(void *arg)
                 player.speed[1]=0;
                 jump=false;
             }
+            if (w->slide.count && sand_offset(w->slide)>0) w->slide.age+=dt;
+            bool falling=sand_offset(w->slide)>0;
+            if (!walking || (pressed&SELECT)) mining=(Mining){0};
             unsigned building=BRICK;
             Hit target;
             bool selected=false;
@@ -633,6 +642,8 @@ static void draw(void *arg)
                 }
                 camera=eyes(&player);
                 selected=pick(w,camera,5.f,&target);
+                if (!(keys&L)) sampled=false;
+                if (exploring && !survival && modifier && (keys&L)) sampled=true;
                 if (exploring && !survival && modifier && (pressed&L)) {
                     pressed&=~(L|R);
                     if (selected && build_assign(&bar,target.material) && disk) {
@@ -644,6 +655,19 @@ static void draw(void *arg)
                 building=survival?hotbar[slot]:bar.blocks[bar.slot];
                 if (building==TORCH_ITEM) building=TORCH;
                 if (modifier && building==BRICK) building=SLAB;
+                // A sample chord owns L until release. A quick tap can swing
+                // but never bypasses the timer, even in walking demos.
+                bool placing=(pressed&R) && !falling;
+                bool aim=!sampled && !falling && selected && (keys&L) &&
+                         !(keys&R) && !placing && !dead && now>=next_dig;
+                bool dig=false;
+                if (!busy) {
+                    if (!sampled && (pressed&L) && !placing) swing_start=now;
+                    if (aim && !mining.required) swing_start=now;
+                    dig=mine_tick(&mining,survival?&pack:NULL,aim?&target:NULL,(int)(dt*1000));
+                    if (dig && survival && (target.material==ROCK || target.material==COPPER))
+                        pick_after=now+100000;
+                }
                 if (exploring && !busy) {
                     int dx=frontier_shift(player.pos[0]), dz=frontier_shift(player.pos[2]);
                     int dy=frontier_vertical(oy,player.pos[1]);
@@ -653,22 +677,15 @@ static void draw(void *arg)
                     if (ox+dx < -LIMIT || ox+dx>LIMIT-SX) dx=0;
                     if (oz+dz < -LIMIT || oz+dz>LIMIT-SZ) dz=0;
                     int take=survival && now>=pick_after?pickup_index(&state,&player,ox,oy,oz):-1;
-                    bool dig=!!(pressed&L);
-                    if (survival) {
-                        bool aiming=(keys&L) && !(pressed&R) && selected;
-                        dig=mine_tick(&mining,&pack,aiming?&target:NULL,(int)(dt*1000));
-                        if (dig && aiming && (target.material==ROCK || target.material==COPPER))
-                            pick_after=now+100000;
-                    }
                     if (survival && hurt && !dead) {
                         job=(Request){.kind=ACTION,.survival=true,.pack=pack,.state=state,
                             .menu={CHECKPOINT,0},.started=now};
                         hurt=false;
                         busy=true;
                         xQueueSend(jobs,&job,portMAX_DELAY);
-                    } else if (!dead && (dx || dy || dz || dig || (pressed&R))) {
+                    } else if (!dead && (dx || dy || dz || dig || placing)) {
                         job=(Request){.kind=(dx||dy||dz)?SHIFT:CHANGE,.src=w,.dst=stage,
-                            .player=player,.ox=ox,.oy=oy,.oz=oz,.dx=dx,.dy=dy,.dz=dz,.place=(pressed&R)!=0,
+                            .player=player,.ox=ox,.oy=oy,.oz=oz,.dx=dx,.dy=dy,.dz=dz,.place=placing,
                             .survival=survival,.pack=pack,.state=state,.material=building,.started=now};
                         xQueueSend(jobs,&job,portMAX_DELAY);
                         busy=true;
@@ -680,12 +697,14 @@ static void draw(void *arg)
                         busy=true;
                         xQueueSend(jobs,&job,portMAX_DELAY);
                     }
-                } else if (!exploring && !busy && (pressed&(L|R))) {
+                } else if (!exploring && !busy && (dig || placing)) {
                     int64_t edit_start=esp_timer_get_time();
-                    if (edit(w,stage,&player,(pressed&R)!=0,building)) {
+                    mining=(Mining){0};
+                    next_dig=now+120000;
+                    if (edit(w,stage,&player,placing,building)) {
                         World *tmp=w; w=stage; stage=tmp;
-                        swing_start=now;
-                        if (!(pressed&R) && selected)
+                        if (placing) swing_start=now;
+                        if (!placing && selected)
                             burst=(Debris){target.cell[0]+.5f,
                                 target.cell[1]+block_height(target.material)*.5f,
                                 target.cell[2]+.5f,0,target.material};
@@ -705,10 +724,14 @@ static void draw(void *arg)
             f.stats=render(w,camera,WIDTH,f.pixels,depth);
             if (walking) {
                 fragments(camera,WIDTH,f.pixels,depth,burst);
-                if (selected) {
-                    unsigned cracks=survival && mining.required?
-                        1+9*mining.elapsed/mining.required:0;
+                if (selected && !falling) {
+                    unsigned cracks=mine_cracks(&mining);
+#ifdef CONFIG_MC_WORLD_TEST
+                    if (cracks && !busy) strikes++;
+#endif
                     target_face(camera,WIDTH,f.pixels,depth,target.cell,target.normal,cracks,target.material);
+                    if (cracks) strike_chips(camera,WIDTH,f.pixels,depth,target.distance,
+                                             target.material,mining.elapsed);
                 }
                 if (exploring) {
                     altitude(f.pixels,oy+(int)floorf(player.pos[1]),hover);
@@ -717,10 +740,16 @@ static void draw(void *arg)
                         f.pixels[(4+y)*WIDTH+x+28]=state;
                 }
                 float swing=now-swing_start<240000?sinf((now-swing_start)*.00001308997f):0;
-                if (survival && mining.required) swing=fabsf(sinf(mining.elapsed*.01309f));
+                if (mining.required) swing=fabsf(sinf(mining.elapsed*.01309f));
                 unsigned held_id=building==KILN?FURNACE:building;
-                if (!survival || (pack.qty[hotbar[slot]] && !(building==KILN && state.kiln.mat)))
-                    held_block(f.pixels,WIDTH,held_id,swing);
+                bool empty=survival && (!pack.qty[hotbar[slot]] || (building==KILN && state.kiln.mat));
+                if (empty || mining.required) {
+                    int tool=survival?mine_tool(&pack,mining.material):0;
+                    strike_hand(f.pixels,WIDTH,tool?tool-WOOD_PICK+1:0,swing);
+                } else held_block(f.pixels,WIDTH,held_id,swing);
+                if (mining.required) for (int x=0;x<30;x++)
+                    f.pixels[68*WIDTH+WIDTH/2-15+x]=
+                        x*mining.required<30*mining.elapsed?0xffec:0x1082;
 
                 if (survival) {
                     for (int i=0;i<MAX_DROPS;i++) {
@@ -733,9 +762,6 @@ static void draw(void *arg)
                     bag_hud(f.pixels,WIDTH,&shown,slot,status);
                     for (int y=11;y<15;y++) for (int x=0;x<40;x++)
                         f.pixels[y*WIDTH+WIDTH-42+x]=x<2*state.life.hp?0xf986:0x1082;
-                    if (mining.required) for (int x=0;x<30;x++)
-                        f.pixels[68*WIDTH+WIDTH/2-15+x]=
-                            x*mining.required<30*mining.elapsed?0xffec:0x1082;
                 }
                 else build_ui(f.pixels,WIDTH,&bar,-1);
                 for (int y=-1;y<=0;y++) for (int x=-1;x<=0;x++)

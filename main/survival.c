@@ -119,8 +119,7 @@ int pack_edit(Pack *p,unsigned mat,bool place)
     case PINE: case GOLD: drop=FRUIT; break;
     case EARTH: case SAND: case BRICK: case LOG: case TORCH_ITEM: break;
     case ROCK: case COPPER:
-        for (int i=mat==ROCK?WOOD_PICK:STONE_PICK;i<=METAL_PICK;i++)
-            if (p->qty[i]) { tool=i; break; }
+        tool=mine_tool(p,mat);
         if (!tool) return TOOL;
         break;
     default: return UNUSABLE;
@@ -134,26 +133,46 @@ int pack_edit(Pack *p,unsigned mat,bool place)
     return OKAY;
 }
 
+int mine_tool(const Pack *p,int material)
+{
+    if (!p || (material!=ROCK && material!=COPPER)) return 0;
+    for (int i=material==ROCK?WOOD_PICK:STONE_PICK;i<=METAL_PICK;i++)
+        if (p->qty[i]) return i;
+    return 0;
+}
+
+unsigned mine_cracks(const Mining *m)
+{
+    if (!m->required) return 0;
+    int stage=10*m->elapsed/m->required;
+    return stage<10?stage+1:10;
+}
+
 bool mine_tick(Mining *m,const Pack *p,const Hit *hit,int ms)
 {
     if (!hit) { *m=(Mining){0}; return false; }
-    int t=hit->material==LOG?950:hit->material==PINE?180:400;
-    if (hit->material==ROCK || hit->material==COPPER) {
-        int first=hit->material==ROCK?WOOD_PICK:STONE_PICK;
-        t=100;
-        for (int i=first;i<=METAL_PICK;i++) if (p->qty[i]) {
-            t=(i==WOOD_PICK?1300:i==STONE_PICK?850:480)+(first==STONE_PICK?300:0);
-            break;
+    int mat=hit->material;
+    int duration=300;
+    if (p) {
+        duration=mat==LOG?950:(mat==PINE || mat==GOLD)?180:400;
+        if (mat==ROCK || mat==COPPER) {
+            int tool=mine_tool(p,mat);
+            duration=tool?(tool==WOOD_PICK?1300:tool==STONE_PICK?850:480)+(mat==COPPER?300:0):280;
         }
     }
-    if (m->required!=t || memcmp(m->cell,hit->cell,sizeof(m->cell))) {
+    if (m->required!=duration || m->material!=mat || memcmp(m->cell,hit->cell,sizeof(m->cell))) {
         memcpy(m->cell,hit->cell,sizeof(m->cell));
         m->elapsed=0;
-        m->required=t;
+        m->required=duration;
+        m->material=mat;
     }
-    m->elapsed+=ms;
-    if (m->elapsed<t) return false;
-    *m=(Mining){0};
+    // Latch the last crack while the terrain task prepares the replacement.
+    if (m->elapsed==duration) return false;
+    if (ms<duration-m->elapsed) {
+        if (ms>0) m->elapsed+=ms;
+        return false;
+    }
+    m->elapsed=duration;
     return true;
 }
 

@@ -41,3 +41,5 @@ mkdir "$fixture/tail"
 (cd "$fixture" && "$root/out/test-p8")
 python3 -B tools/compact_mc2.py "$fixture/00000338.MC2" --out-dir "$fixture/export"
 (cd "$fixture" && "$root/out/test-p8" export)
+gcc "${flags[@]}" main/world.c main/player.c main/render.c main/survival.c main/output.c tests/strike.c -lm -o out/test-strike
+out/test-strike

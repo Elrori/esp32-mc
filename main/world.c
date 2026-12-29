@@ -193,12 +193,23 @@ void video_set(Video video)
     if (video_valid(video)) active=video;
 }
 
-bool mesh_update(World *w,const World *src,const int cell[3])
+static bool moving(const SandSlide *s,const int p[3])
+{
+    return p[0]==s->x && p[2]==s->z && p[1]>=s->y && p[1]<s->y+s->count;
+}
+
+// Keep the settled values in the collision/save map. Exclude just this
+// column from greedy geometry until the next edit or streaming rebuild.
+static bool build_mesh(World *w,const World *src,const int cell[3],SandSlide slide)
 {
     _Static_assert(SX%SECTION==0 && SY%SECTION==0 && SZ%SECTION==0,"whole sections");
     const int size[]={SX,SY,SZ};
     uint16_t mask[SECTION][SECTION];
-    light_window(w,src,cell);
+    w->slide=slide;
+    if (slide.count) {
+        memcpy(w->above,src->above,sizeof(w->above));
+        light_window(w,NULL,NULL);
+    } else light_window(w,src,cell);
     w->batched=false;
     w->video=active;
     w->compact=active.light==LIGHT_FAST || (active.light==LIGHT_AUTO && w->has_lights>=32);
@@ -211,7 +222,10 @@ bool mesh_update(World *w,const World *src,const int cell[3])
         int origin[]={ox,oy,oz};
         Group *g=&w->group[w->groups];
         g->first=w->count;
-        if (src && !dirty(origin,cell,w->has_lights || src->has_lights)) {
+        int old[3]={0};
+        if (src) { old[0]=src->slide.x; old[2]=src->slide.z; }
+        if (src && !dirty(origin,cell,w->has_lights || src->has_lights) &&
+            (!src->slide.count || !dirty(origin,old,false))) {
             for (unsigned n=0;n<src->groups;n++) {
                 const Group *old=&src->group[n];
                 if (old->center[0]!=ox+SECTION/2 || old->center[1]!=oy+SECTION/2 ||
@@ -240,9 +254,11 @@ bool mesh_update(World *w,const World *src,const int cell[3])
                 for (int v=0;v<SECTION;v++) for (int u=0;u<SECTION;u++) {
                     p[d]=k; p[a]=i+u; p[b]=j+v;
                     int m=w->block[p[2]][p[0]][p[1]];
+                    if (slide.count && m==SAND && moving(&slide,p)) m=AIR;
                     p[d]=neighbor;
                     if (m && neighbor>=0 && neighbor<size[d]) {
                         int other=w->block[p[2]][p[0]][p[1]];
+                        if (slide.count && other==SAND && moving(&slide,p)) other=AIR;
                         if (m==TORCH || other==TORCH || (foliage(other) && !foliage(m))) other=0;
                         if (other && d==1) {
                             // A slab never touches the block above it.
@@ -304,4 +320,15 @@ Camera camera_path(int scene,float seconds)
     if (scene==CAVERN) { c.y=10; c.pitch=-.08f; }
     if (scene==PLAIN) c.y=10;
     return c;
+}
+
+bool mesh_update(World *w,const World *src,const int cell[3])
+{
+    return build_mesh(w,src,cell,(SandSlide){0});
+}
+
+bool mesh_slide(World *w,const World *src,SandSlide slide)
+{
+    int cell[]={slide.x,slide.y,slide.z};
+    return build_mesh(w,src,cell,slide);
 }

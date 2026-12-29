@@ -30,7 +30,10 @@ bool pack_valid(const Pack *pack);
 enum { MAX_DROPS=16, DAY_TICKS=12000, MAX_HP=20 };
 typedef struct { uint16_t clock; uint8_t hp; } Vitals;
 typedef struct { Pack pack; unsigned seq; Vitals life; Change drops[MAX_DROPS],kiln; uint8_t amounts[MAX_DROPS]; } Survival;
-typedef struct { int cell[3],elapsed,required; } Mining;
+typedef struct { int cell[3],elapsed,required,material; } Mining;
+int mine_tool(const Pack *p,int material);
+unsigned mine_cracks(const Mining *m);
+// NULL pack means free build or walking demo.
 bool mine_tick(Mining *m,const Pack *p,const Hit *hit,int ms);
 int nearby(const Change *c,const Player *p,int x,int y,int z,float radius);
 int pickup_index(const Survival *s,const Player *p,int x,int y,int z);

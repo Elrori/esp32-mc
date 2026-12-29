@@ -30,6 +30,7 @@ typedef struct {
     int8_t sign;
 } Quad;
 enum { MAX_GROUPS=(SX/SECTION)*(SY/SECTION)*(SZ/SECTION) };
+typedef struct { int x,y,z,count,drop; float age; } SandSlide;
 typedef struct { uint8_t center[3]; unsigned first,count; } Group;
 typedef struct {
     unsigned groups;
@@ -45,6 +46,7 @@ typedef struct {
     // Relative ends of each axis/plane/sign run. Never serialized.
     uint16_t ends[MAX_GROUPS][3*SECTION*2];
     bool batched;
+    SandSlide slide;
 } World;
 typedef struct { float x,y,z,yaw,pitch; } Camera;
 typedef struct { unsigned submitted, shaded; } Stats;
@@ -56,6 +58,12 @@ bool video_save(Video video,const char *path);
 void video_screen(uint16_t *pixels,int width,Video video,int row,int message);
 bool mesh_window(World *world);
 bool mesh_update(World *world,const World *previous,const int cell[3]);
+bool mesh_slide(World *world,const World *previous,SandSlide slide);
+static inline float sand_offset(SandSlide s)
+{
+    float dy=s.drop-16.f*s.age*s.age;
+    return dy>0?dy:0;
+}
 bool world_generate(World *world, int scene);
 Camera camera_path(int scene, float seconds);
 void textures_init(void);
@@ -69,5 +77,8 @@ void target_face(Camera camera,int width,uint16_t *pixels,const uint16_t *depth,
                  const int cell[3],const int normal[3],unsigned cracks,int material);
 
 typedef struct { float x,y,z,age; unsigned material; } Debris;
+void strike_chips(Camera c,int width,uint16_t *pixels,const uint16_t *depth,
+                  float distance,int material,int elapsed);
+void strike_hand(uint16_t *pixels,int width,int tool,float swing);
 void held_block(uint16_t *pixels,int width,unsigned material,float swing);
 void fragments(Camera c,int width,uint16_t *pixels,const uint16_t *depth,Debris burst);
