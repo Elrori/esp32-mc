@@ -1,5 +1,8 @@
 #include "voxel.h"
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <errno.h>
 #include <string.h>
 
 #define NEAR_PLANE 0.20f
@@ -16,11 +19,11 @@ typedef struct {
     Stats stats;
 } View;
 
-enum { SIDE_GRASS=MAT_COUNT,
-#ifdef MC_CUSTOM_TILES
-       LOG_END,
-#endif
-       TEXTURES };
+enum { SIDE_GRASS=MAT_COUNT, LOG_END, TEXTURES };
+_Static_assert(LOG_END==14,"EMTX v1 tile IDs");
+static unsigned sun=255;
+static uint16_t original[4][TEXTURES][8];
+static const int light[]={139,183,213,255};
 static uint8_t tiles[TEXTURES][256];
 static uint16_t palette[4][TEXTURES][8];
 
@@ -35,9 +38,9 @@ void textures_init(void)
     static const int colors[TEXTURES][3]={
         {0,0,0},{125,183,66},{146,94,57},{133,132,143},{235,201,133},
         {115,70,43},{41,133,86},{239,150,37},{40,168,205},{181,130,95},
-        {224,242,247},{167,99,70},{146,94,57}
+        {224,242,247},{167,99,70},{95,87,83},{146,94,57}
     };
-    const int light[]={139,183,213,255};
+    sun=255;
     for (int m=0;m<TEXTURES;m++) {
         for (int l=0;l<4;l++) for (int t=0;t<8;t++) {
             int c[3];
@@ -50,6 +53,7 @@ void textures_init(void)
         for (int y=0;y<16;y++) for (int x=0;x<16;x++) {
             unsigned r=(x*113u+y*151u+(m==SIDE_GRASS?11:m)*89u)*2654435761u;
             int value=2+(int)((r^(r>>9))&3);
+            if (m==FURNACE) value=(x>2 && x<13 && y>2 && y<9)?0:(y%5?5:2);
             if (m==COPPER) value=(r>>29)<2?7:1;
             if (m==LOG) value=(x+((r>>8)&1))%4+1;
             if (m==BRICK && (y%8==0 || (x+8*(y/8))%16==0)) value=0;
@@ -60,9 +64,9 @@ void textures_init(void)
             tiles[m][16*y+x]=(uint8_t)value;
         }
     }
-#ifdef MC_CUSTOM_TILES
     memcpy(tiles[LOG_END],tiles[LOG],256);
     for (int l=0;l<4;l++) memcpy(palette[l][LOG_END],palette[l][LOG],sizeof(palette[l][LOG]));
+#ifdef MC_CUSTOM_TILES
     static const struct { int id; uint8_t data[256],colors[24]; } custom[]={
 #include "local_tiles.inc"
     };
@@ -75,6 +79,62 @@ void textures_init(void)
         }
     }
 #endif
+    memcpy(original,palette,sizeof(original));
+}
+
+void daylight(unsigned level)
+{
+    if (level>255) level=255;
+    if (level==sun) return;
+    sun=level;
+    for (int l=0;l<4;l++) for (int m=0;m<TEXTURES;m++) for (int t=0;t<8;t++) {
+        unsigned c=original[l][m][t];
+        palette[l][m][t]=(((c>>11)*sun/255)<<11) |
+            ((((c>>5)&63)*sun/255)<<5) | ((c&31)*sun/255);
+    }
+}
+
+// Validate the whole bounded file before changing any live texture.
+int textures_load(const char *path)
+{
+    enum { STRIDE=281, MAX_BYTES=12+(TEXTURES-1)*STRIDE };
+    FILE *fp=fopen(path,"rb");
+    if (!fp) return errno==ENOENT?0:-1;
+    uint8_t *buf=malloc(MAX_BYTES+1);
+    if (!buf) { fclose(fp); return -1; }
+    size_t n=fread(buf,1,MAX_BYTES+1,fp);
+    bool ok=!ferror(fp) && feof(fp);
+    if (fclose(fp) || !ok || n<12 || n>MAX_BYTES || memcmp(buf,"EMTX",4) ||
+        buf[4]!=1 || buf[5] || buf[7] || !buf[6] || n!=12u+buf[6]*STRIDE) goto bad;
+    uint32_t crc=~0u;
+    for (size_t i=0;i<n-4;i++) {
+        crc^=buf[i];
+        for (int j=0;j<8;j++) crc=(crc>>1)^((crc&1)?0xedb88320u:0u);
+    }
+    for (int j=0;j<4;j++) if (buf[n-4+j]!=(uint8_t)(~crc>>(8*j))) goto bad;
+    unsigned seen=0;
+    for (int i=0;i<buf[6];i++) {
+        const uint8_t *r=buf+8+i*STRIDE;
+        if (!*r || *r>=TEXTURES || (seen&(1u<<*r))) goto bad;
+        seen|=1u<<*r;
+        for (int j=1;j<=256;j++) if (r[j]>7) goto bad;
+    }
+    textures_init();
+    for (int i=0;i<buf[6];i++) {
+        const uint8_t *r=buf+8+i*STRIDE;
+        memcpy(tiles[*r],r+1,256);
+        for (int l=0;l<4;l++) for (int t=0;t<8;t++) {
+            const uint8_t *c=r+257+3*t;
+            palette[l][*r][t]=rgb(c[0]*light[l]/255,c[1]*light[l]/255,c[2]*light[l]/255);
+        }
+    }
+    memcpy(original,palette,sizeof(original));
+    int count=buf[6];
+    free(buf);
+    return count;
+bad:
+    free(buf);
+    return -1;
 }
 
 static inline Vertex mix(Vertex a,Vertex b,float t)
@@ -226,10 +286,8 @@ static void face(View *v,const Quad *q)
     v->stats.submitted++;
     int mat=q->material;
     if (mat==GRASS && d!=1) mat=SIDE_GRASS;
-#ifdef MC_CUSTOM_TILES
     if (d==1 && mat==LOG) mat=LOG_END;
     if (d==1 && mat==GRASS && q->sign<0) mat=EARTH;
-#endif
     int light=d==1?(q->sign>0?3:0):(d==0?2:1);
     polygon(v,near?clipped:raw,n,mat,light);
 }
@@ -242,13 +300,13 @@ static void sky(View *v)
     for (int y=0;y<VIEW_H;y++) {
         int t=(int)(y-100*v->sp);
         t=t<0?0:t>64?64:t;
-        uint16_t c=rgb(62+2*t,148+t,222+t/3);
+        uint16_t c=rgb((62+2*t)*sun/255,(148+t)*sun/255,(222+t/3)*sun/255);
         uint16_t *row=v->pixels+y*v->width;
         for (int x=0;x<v->width;x++) row[x]=c;
         if (front>.4f && fabsf(y-60+up*FOCUS/front)<6) {
             int center=(int)(v->width*.5f+east*FOCUS/front);
             for (int x=center-5;x<=center+5;x++)
-                if (x>=0 && x<v->width) row[x]=rgb(255,248,175);
+                if (x>=0 && x<v->width) row[x]=sun<140?rgb(195,214,255):rgb(255,248,175);
         }
     }
 }
@@ -288,4 +346,23 @@ Stats render(const World *world,Camera camera,int width,uint16_t *color,uint16_t
         for (unsigned i=g->first;i<g->first+g->count;i++) face(&v,&world->faces[i]);
     }
     return v.stats;
+}
+
+// Small depth-tested pickup billboard in local window coordinates.
+void marker(Camera c,int width,uint16_t *pixels,const uint16_t *depth,
+            float x,float y,float z,uint16_t color)
+{
+    x-=c.x; y-=c.y; z-=c.z;
+    if (fabsf(x)>32 || fabsf(y)>32 || fabsf(z)>32) return;
+    float h=x*sinf(c.yaw)+z*cosf(c.yaw);
+    float d=y*sinf(c.pitch)+h*cosf(c.pitch);
+    if (d<.35f) return;
+    int u=width/2+(int)((x*cosf(c.yaw)-z*sinf(c.yaw))*FOCUS/d);
+    int v=VIEW_H/2-(int)((y*cosf(c.pitch)-h*sinf(c.pitch))*FOCUS/d);
+    int r=(int)fminf(5,1+7/d);
+    for (int j=v-r;j<=v+r;j++) for (int i=u-r;i<=u+r;i++) {
+        if ((unsigned)i>=(unsigned)width || (unsigned)j>=VIEW_H) continue;
+        int k=j*width+i;
+        if (depth[k]<DEPTH_SCALE/d) pixels[k]=abs(i-u)==r || abs(j-v)==r?0xffff:color;
+    }
 }

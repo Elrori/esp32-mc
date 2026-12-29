@@ -2,10 +2,10 @@
 #include "frontier.h"
 
 // Terrain IDs stay stable. Additional item IDs never enter the voxel array.
-enum { FRUIT=MAT_COUNT, BAR, MEAL, WOOD_PICK, STONE_PICK, METAL_PICK, KILN, ITEM_COUNT };
-enum { BAG, MAKE, FIRE, TABS, FINISH=TABS };
-enum { OKAY, NEED, FULL, TOOL, RANGE_ERR, OCCUPIED, WAIT, STORAGE, SATIATED, UNUSABLE };
-enum { BAR_SIZE=5, STACK=64, COOK_TICKS=100 };
+enum { FRUIT=12, BAR, MEAL, WOOD_PICK, STONE_PICK, METAL_PICK, KILN, ITEM_COUNT };
+enum { BAG, MAKE, FIRE, TABS, FINISH=TABS, PICKUP, CHECKPOINT };
+enum { OKAY, NEED, FULL, TOOL, RANGE_ERR, OCCUPIED, WAIT, STORAGE, SATIATED, UNUSABLE, NEAR_KILN, RESPAWN };
+enum { BAR_SIZE=6, STACK=64, COOK_TICKS=100 };
 typedef struct {
     uint8_t qty[ITEM_COUNT],food,effort,product,ticks;
 } Pack;
@@ -27,7 +27,16 @@ int pack_edit(Pack *pack,unsigned mat,bool place);
 void pack_start(Pack *pack);
 bool pack_valid(const Pack *pack);
 
-typedef struct { Pack pack; unsigned seq; } Survival;
+enum { MAX_DROPS=16, DAY_TICKS=12000, MAX_HP=20 };
+typedef struct { uint16_t clock; uint8_t hp; } Vitals;
+typedef struct { Pack pack; unsigned seq; Vitals life; Change drops[MAX_DROPS],kiln; } Survival;
+typedef struct { int cell[3],elapsed,required; } Mining;
+bool mine_tick(Mining *m,const Pack *p,const Hit *hit,int ms);
+int nearby(const Change *c,const Player *p,int x,int y,int z,float radius);
+int pickup_index(const Survival *s,const Player *p,int x,int y,int z);
+unsigned sunlight(unsigned clock);
+bool fall_damage(Vitals *life,float distance);
+
 bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory);
 int survival_action(Frontier *f,Survival *s,Menu m);
 int survival_edit(Frontier *f,Survival *s,const World *src,World *dst,

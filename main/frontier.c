@@ -357,7 +357,7 @@ _Static_assert(ITEM_COUNT==19 && sizeof(Pack)==23,"version SV4 inventory layout"
 bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory)
 {
     frontier_open(f,seed,NULL);
-    s->seq=0;
+    *s=(Survival){.life={.hp=MAX_HP}};
     pack_start(&s->pack);
     if (!directory) return true;
     f->failed=true;
@@ -373,15 +373,28 @@ bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory)
     while (fread(b,1,sizeof(b),fp)==sizeof(b)) {
         Pack p;
         memcpy(&p,b+24,sizeof(p));
-        if (memcmp(b,"SV4\1",4) || get(b+4)!=seed || get(b+8)!=s->seq ||
+        if (memcmp(b,"SV4",3) || (b[3]!=1 && b[3]!=2) || get(b+4)!=seed || get(b+8)!=s->seq ||
             s->seq>=SV_LIMIT || crc(b,SV_END)!=get(b+SV_END) || !pack_valid(&p) ||
             b[23]>1) { ok=false; break; }
+        int slot=b[51],id=b[52];
+        if (b[3]==2) {
+            unsigned clock=b[48]+256*b[49];
+            if (!b[47] || b[47]>MAX_HP || clock>=DAY_TICKS || slot>MAX_DROPS ||
+                (slot && (id>=ITEM_COUNT || (id && (!items[id].limit || !b[23] || b[22] ||
+                s->drops[slot-1].mat)) || (!id && (!s->drops[slot-1].mat || b[23]))))) {
+                ok=false; break;
+            }
+            s->life=(Vitals){clock,b[47]};
+        } else slot=0;
         if (b[23]) {
             Change c={(int32_t)get(b+12),(int32_t)get(b+16),
                       MIN_Y+b[20]+256*b[21],b[22]};
             if (!valid(c) || f->count>=MAX_CHANGES) { ok=false; break; }
             index_change(f,c);
-        }
+            if (c.mat==FURNACE) s->kiln=c;
+            if (!c.mat && s->kiln.x==c.x && s->kiln.y==c.y && s->kiln.z==c.z) s->kiln.mat=0;
+            if (slot) { c.mat=id; s->drops[slot-1]=c; }
+        } else if (slot) s->drops[slot-1].mat=0;
         s->pack=p;
         s->seq++;
     }
@@ -391,12 +404,17 @@ bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory)
     return ok;
 }
 
-static int commit_pack(Frontier *f,Survival *s,Pack p,const Change *c)
+static int commit_pack(Frontier *f,Survival *s,Pack p,const Change *c,int slot,int drop)
 {
     if (f->failed || s->seq>=SV_LIMIT || !pack_valid(&p) ||
         (c && (!valid(*c) || f->count>=MAX_CHANGES))) return STORAGE;
     if (*f->path) {
-        uint8_t b[SV_SIZE]="SV4\1";
+        uint8_t b[SV_SIZE]="SV4\2";
+        b[47]=s->life.hp;
+        b[48]=s->life.clock;
+        b[49]=s->life.clock>>8;
+        b[51]=slot+1;
+        b[52]=drop;
         put(b+4,f->seed);
         put(b+8,s->seq);
         if (c) {
@@ -413,7 +431,15 @@ static int commit_pack(Frontier *f,Survival *s,Pack p,const Change *c)
             return STORAGE;
         }
     }
-    if (c) index_change(f,*c);
+    if (c) {
+        index_change(f,*c);
+        if (c->mat==FURNACE) s->kiln=*c;
+        if (!c->mat && s->kiln.x==c->x && s->kiln.y==c->y && s->kiln.z==c->z) s->kiln.mat=0;
+    }
+    if (slot>=0) {
+        if (c) s->drops[slot]=*c;
+        s->drops[slot].mat=drop;
+    }
     s->seq++;
     s->pack=p;
     return OKAY;
@@ -422,8 +448,24 @@ static int commit_pack(Frontier *f,Survival *s,Pack p,const Change *c)
 int survival_action(Frontier *f,Survival *s,Menu m)
 {
     Pack next=s->pack;
+    if (m.tab==PICKUP) {
+        if ((unsigned)m.row>=MAX_DROPS || !s->drops[m.row].mat) return UNUSABLE;
+        int id=s->drops[m.row].mat;
+        if (next.qty[id]>=items[id].limit) return FULL;
+        next.qty[id]++;
+        return commit_pack(f,s,next,NULL,m.row,0);
+    }
+    if (m.tab==CHECKPOINT) return commit_pack(f,s,next,NULL,-1,0);
     int rc=pack_action(&next,m);
-    return rc?rc:commit_pack(f,s,next,NULL);
+    if (rc) return rc;
+    unsigned before=s->life.hp;
+    if (m.tab==BAG) {
+        int hp=before+(menu_item(m)==MEAL?6:2);
+        s->life.hp=hp>MAX_HP?MAX_HP:hp;
+    }
+    rc=commit_pack(f,s,next,NULL,-1,0);
+    if (rc) s->life.hp=before;
+    return rc;
 }
 
 int survival_edit(Frontier *f,Survival *s,const World *src,World *dst,
@@ -432,12 +474,28 @@ int survival_edit(Frontier *f,Survival *s,const World *src,World *dst,
     Hit h;
     if (!pick(src,eyes(p),5,&h)) return RANGE_ERR;
     Pack next=s->pack;
-    int rc=pack_edit(&next,place?mat:h.material,place);
-    if (rc) return rc;
+    int slot=-1,drop=0;
+    if (place && mat==KILN) {
+        if (!next.qty[KILN]) return NEED;
+        if (s->kiln.mat) return OCCUPIED;
+        mat=FURNACE;
+    } else if (!place && h.material==FURNACE) {
+        if (next.product) return WAIT;
+    } else {
+        int rc=pack_edit(&next,place?mat:h.material,place);
+        if (rc) return rc;
+    }
     if (place) for (int i=0;i<3;i++) h.cell[i]+=h.normal[i];
     int y=f->base_y+h.cell[1];
     if (y<=MIN_Y || y>MAX_Y || !edit_layer(src,dst,p,place,mat,f->base_y==MIN_Y))
         return OCCUPIED;
     Change c={ox+h.cell[0],oz+h.cell[2],y,place?mat:AIR};
-    return commit_pack(f,s,next,&c);
+    if (!place && h.material!=FURNACE && !nearby(&(Change){c.x,c.z,c.y,1},p,ox,f->base_y,oz,2.25f)) {
+        for (int i=1;i<ITEM_COUNT;i++) if (next.qty[i]>s->pack.qty[i]) drop=i;
+        if (!drop) return UNUSABLE;
+        for (int i=0;i<MAX_DROPS;i++) if (!s->drops[i].mat) { slot=i; break; }
+        if (slot<0) return FULL;
+        next.qty[drop]--;
+    }
+    return commit_pack(f,s,next,&c,slot,drop);
 }

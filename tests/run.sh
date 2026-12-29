@@ -22,3 +22,8 @@ gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c mai
 gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c tests/field.c -lm -o out/test-field
 mkdir "$fixture/field"
 (cd "$fixture" && "$root/out/test-field")
+gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c tests/p5.c -lm -o out/test-p5
+(cd "$fixture" && "$root/out/test-p5")
+python3 tests/pack.py "$fixture"
+gcc "${flags[@]}" main/render.c tests/pack.c -lm -o out/test-pack
+(cd "$fixture" && "$root/out/test-pack")

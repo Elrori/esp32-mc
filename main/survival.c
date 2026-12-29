@@ -11,8 +11,8 @@ const Item items[ITEM_COUNT]={
     [KILN]={"KILN",0xfba7,1}
 };
 const char *const notices[]={"","NEED MATERIAL","STACK FULL","NEED PICK","NO TARGET",
-                              "BLOCKED","KILN BUSY","SAVE ERROR","FULL ENERGY","CANNOT USE"};
-const uint8_t hotbar[BAR_SIZE]={EARTH,SAND,LOG,ROCK,BRICK};
+                              "BLOCKED","KILN BUSY","SAVE ERROR","FULL ENERGY","CANNOT USE","PLACE OR APPROACH KILN","RESPAWN"};
+const uint8_t hotbar[BAR_SIZE]={EARTH,SAND,LOG,ROCK,BRICK,KILN};
 static const uint8_t bag_ids[]={EARTH,SAND,LOG,ROCK,BRICK,COPPER,BAR,FRUIT,MEAL,
                                  WOOD_PICK,STONE_PICK,METAL_PICK,KILN};
 static const Recipe craft[]={
@@ -101,7 +101,7 @@ int pack_action(Pack *p,Menu m)
 int pack_edit(Pack *p,unsigned mat,bool place)
 {
     if (place) {
-        for (int i=0;i<BAR_SIZE;i++) if (hotbar[i]==mat) {
+        for (int i=0;i<BAR_SIZE-1;i++) if (hotbar[i]==mat) {
             if (!p->qty[mat]) return NEED;
             p->qty[mat]--;
             return OKAY;
@@ -127,4 +127,61 @@ int pack_edit(Pack *p,unsigned mat,bool place)
         if (p->food) p->food--;
     }
     return OKAY;
+}
+
+bool mine_tick(Mining *m,const Pack *p,const Hit *hit,int ms)
+{
+    if (!hit) { *m=(Mining){0}; return false; }
+    int t=hit->material==LOG?950:hit->material==PINE?180:400;
+    if (hit->material==ROCK || hit->material==COPPER) {
+        int first=hit->material==ROCK?WOOD_PICK:STONE_PICK;
+        t=100;
+        for (int i=first;i<=METAL_PICK;i++) if (p->qty[i]) {
+            t=(i==WOOD_PICK?1300:i==STONE_PICK?850:480)+(first==STONE_PICK?300:0);
+            break;
+        }
+    }
+    if (m->required!=t || memcmp(m->cell,hit->cell,sizeof(m->cell))) {
+        memcpy(m->cell,hit->cell,sizeof(m->cell));
+        m->elapsed=0;
+        m->required=t;
+    }
+    m->elapsed+=ms;
+    if (m->elapsed<t) return false;
+    *m=(Mining){0};
+    return true;
+}
+
+int nearby(const Change *c,const Player *p,int x,int y,int z,float radius)
+{
+    if (!c->mat) return 0;
+    float dx=(c->x-x)+.5f-p->pos[0],dz=(c->z-z)+.5f-p->pos[2];
+    float dy=c->y-y-.35f-p->pos[1];
+    return dx*dx+dy*dy+dz*dz<=radius*radius;
+}
+
+int pickup_index(const Survival *s,const Player *p,int x,int y,int z)
+{
+    for (int i=0;i<MAX_DROPS;i++) {
+        int id=s->drops[i].mat;
+        if (id && s->pack.qty[id]<items[id].limit && nearby(s->drops+i,p,x,y,z,2.25f)) return i;
+    }
+    return -1;
+}
+
+unsigned sunlight(unsigned clock)
+{
+    unsigned d=clock%DAY_TICKS;
+    if (d>DAY_TICKS/2) d=DAY_TICKS-d;
+    if (d<2000) return 255;
+    if (d>=4000) return 80;
+    return 255-(d-2000)*175/2000;
+}
+
+bool fall_damage(Vitals *life,float distance)
+{
+    int damage=(int)distance-3;
+    if (damage<=0) return false;
+    life->hp=damage>=life->hp?0:life->hp-damage;
+    return true;
 }

@@ -68,13 +68,14 @@ void bag_hud(uint16_t *v,int w,const Pack *p,int slot,int status)
 {
     char buf[48];
     for (int i=0;i<BAR_SIZE;i++) {
-        int x=(w-100)/2+i*20,id=hotbar[i];
+        int x=(w-120)/2+i*20,id=hotbar[i];
         rect(v,w,x,107,19,12,i==slot?0xffec:0x2104);
         rect(v,w,x+1,108,17,10,0x1082);
         rect(v,w,x+2,110,5,6,items[id].color);
         snprintf(buf,sizeof(buf),"%u",p->qty[id]);
         label(v,w,x+9,110,buf,0xffff);
     }
+    label(v,w,34,4,items[hotbar[slot]].name,0xffff);
     rect(v,w,w-39,2,37,7,0x1082);
     rect(v,w,w-38,3,p->food*3,5,p->food<4?0xf986:0xfde0);
     if (status || p->product) {
