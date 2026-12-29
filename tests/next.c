@@ -17,19 +17,14 @@ static void transactions(void)
     w.block[32][32][7]=ROCK;
     assert(mesh_build(&w));
     s.pack.qty[BRICK]=2;
-    s.pack.qty[TORCH_ITEM]=4;
     assert(!survival_edit(&f,&s,&w,&stage,-32,-32,&p,true,SLAB));
     assert(stage.block[32][32][8]==SLAB);
-    assert(!survival_edit(&f,&s,&stage,&w,-32,-32,&p,true,SLAB));
-    assert(w.block[32][32][8]==DOUBLE_SLAB && !w.block[32][32][9]);
-    assert(survival_open(&f,&s,731,".") && !s.pack.qty[BRICK]);
-    assert(s.pack.qty[TORCH_ITEM]==4 && f.log[1].mat==DOUBLE_SLAB);
-    // Replay the same two placements with the v2 layout and checksum.
+    // Replay the first slab placement with the v2 layout and checksum.
     FILE *fp=fopen(f.path,"r+b");
     assert(fp);
-    for (int record=0;record<2;record++) {
+    {
         uint8_t b[64];
-        assert(!fseek(fp,record*64,SEEK_SET) && fread(b,1,64,fp)==64);
+        assert(!fseek(fp,0,SEEK_SET) && fread(b,1,64,fp)==64);
         b[3]=2;
         b[53]=b[54]=0;
         uint32_t crc=~0u;
@@ -38,11 +33,17 @@ static void transactions(void)
             for (int j=0;j<8;j++) crc=(crc>>1)^((crc&1)?0xedb88320u:0);
         }
         for (int i=0;i<4;i++) b[60+i]=(~crc)>>(8*i);
-        assert(!fseek(fp,record*64,SEEK_SET) && fwrite(b,1,64,fp)==64);
+        assert(!fseek(fp,0,SEEK_SET) && fwrite(b,1,64,fp)==64);
     }
     assert(!fclose(fp));
-    assert(survival_open(&f,&s,731,".") && s.seq==2 && !s.pack.qty[TORCH_ITEM]);
-    s.pack.qty[TORCH_ITEM]=4;
+    assert(survival_open(&f,&s,731,".") && s.seq==1 && s.pack.qty[BRICK]==1 && !s.pack.qty[TORCH_ITEM]);
+    s.pack.qty[LOG]=s.pack.qty[FRUIT]=1;
+    assert(!pack_action(&s.pack,(Menu){MAKE,4}));
+    assert(!s.pack.qty[LOG] && !s.pack.qty[FRUIT] && s.pack.qty[TORCH_ITEM]==4);
+    assert(!survival_edit(&f,&s,&stage,&w,-32,-32,&p,true,SLAB));
+    assert(w.block[32][32][8]==DOUBLE_SLAB && !w.block[32][32][9]);
+    assert(survival_open(&f,&s,731,".") && !s.pack.qty[BRICK]);
+    assert(s.pack.qty[TORCH_ITEM]==4 && f.log[1].mat==DOUBLE_SLAB);
     p.pos[1]=11;
     assert(!survival_edit(&f,&s,&w,&stage,-32,-32,&p,false,AIR));
     assert(survival_open(&f,&s,731,".") && s.amounts[0]==2);
@@ -53,6 +54,9 @@ static void transactions(void)
     assert(survival_open(&f,&s,731,".") && s.pack.qty[BRICK]==2);
     assert(!survival_edit(&f,&s,&stage,&w,-32,-32,&p,true,TORCH));
     assert(survival_open(&f,&s,731,".") && s.pack.qty[TORCH_ITEM]==3);
+    p.pos[1]=9;
+    assert(!survival_edit(&f,&s,&w,&stage,-32,-32,&p,false,AIR));
+    assert(survival_open(&f,&s,731,".") && s.pack.qty[TORCH_ITEM]==4);
 }
 
 static void lights(void)
@@ -81,6 +85,79 @@ static void lights(void)
     assert(frontier_window(&f,&w,-32,0,-32) && !w.above[32][32]);
 }
 
+static float coast(int material)
+{
+    memset(&w,0,sizeof(w));
+    for (int z=0;z<SZ;z++) w.block[z][32][0]=material;
+    Player p={.pos={32.5f,1,20.5f},.grounded=true,.speed={0,0,4}};
+    for (int tick=0;tick<20;tick++) player_step(&w,&p,(Motion){0});
+    return p.pos[2]-20.5f;
+}
+
+static void effects(void)
+{
+    float stone=coast(ROCK),sand=coast(SAND),snow=coast(SNOW);
+    assert(sand<stone && stone<snow);
+    printf("Coast at 4 blocks/s over 20 ticks: sand %.3f stone %.3f snow %.3f\n",sand,stone,snow);
+    static uint16_t before[MAX_W*VIEW_H];
+    Camera c={32.5f,6.5f,13,0,0};
+    for (int width=120;width<=160;width+=40) {
+        memset(&w,0,sizeof(w));
+        w.block[16][32][6]=PINE;
+        w.block[17][32][6]=ROCK;
+        assert(mesh_build(&w));
+        render(&w,c,width,rgb,depth);
+        int front=0,back=0;
+        for (int y=50;y<70;y++) for (int x=width/2-10;x<width/2+10;x++) {
+            int z=depth[y*width+x];
+            front+=abs(z-4000)<=1;
+            back+=abs(z-3000)<=1;
+        }
+        assert(front && back && front+back==400);
+        w.block[16][32][6]=WATER;
+        assert(mesh_build(&w));
+        water_tick(0);
+        render(&w,c,width,before,depth);
+        water_tick(1);
+        render(&w,c,width,rgb,depth);
+        assert(memcmp(before,rgb,width*VIEW_H*sizeof(*rgb)));
+        water_tick(16);
+        render(&w,c,width,rgb,depth);
+        assert(!memcmp(before,rgb,width*VIEW_H*sizeof(*rgb)));
+    }
+}
+
+// Identical geometry for the 0/1/64 light samples except for the torches.
+static void light_stress(void)
+{
+    memset(&w,0,sizeof(w));
+    for (int z=0;z<SZ;z++) for (int x=0;x<SX;x++)
+        w.block[z][x][14]=w.block[z][x][21]=ROCK;
+    for (int n=0;n<=64;n++) {
+        if (n) w.block[7+(n-1)/8*8][7+(n-1)%8*8][15]=TORCH;
+        if (n!=0 && n!=1 && n!=64) continue;
+        assert(mesh_build(&w));
+        unsigned peak=0;
+        for (int i=0;i<32;i++) {
+            Stats stats=render(&w,(Camera){32,16.6f,32,.19635f*i,-.22f},160,rgb,depth);
+            if (stats.submitted>peak) peak=stats.submitted;
+        }
+        printf("Torches=%d quads=%u peak=%u\n",n,w.count,peak);
+    }
+    // Alternate removal and replacement at section corners with overlapping light.
+    for (int i=0;i<16;i++) {
+        int x=15+16*((i/2)%3),z=15+16*(i/6);
+        memcpy(stage.block,w.block,sizeof(w.block));
+        stage.block[z][x][15]=i%2?TORCH:AIR;
+        assert(mesh_update(&stage,&w,(int[]){x,15,z}));
+        memcpy(w.block,stage.block,sizeof(w.block));
+        assert(mesh_build(&w) && w.count==stage.count);
+        assert(!memcmp(stage.local,w.local,sizeof(w.local)));
+        assert(!memcmp(stage.shade,w.shade,w.count));
+        assert(!memcmp(stage.faces,w.faces,w.count*sizeof(Quad)));
+    }
+}
+
 int main(void)
 {
     transactions();
@@ -95,6 +172,8 @@ int main(void)
     assert(fp && !fseek(fp,6,SEEK_SET) && fputc(255,fp)==255 && !fclose(fp));
     assert(!build_load(&restored,"BUILD.BAR"));
     textures_init();
+    effects();
+    light_stress();
     for (int width=120;width<=160;width+=40) {
         render(&w,(Camera){32,16,32,0,0},width,rgb,depth);
         for (int i=0;i<build_count();i++) build_ui(rgb,width,&bar,i);
