@@ -16,7 +16,11 @@ typedef struct {
     Stats stats;
 } View;
 
-enum { SIDE_GRASS=MAT_COUNT, TEXTURES };
+enum { SIDE_GRASS=MAT_COUNT,
+#ifdef MC_CUSTOM_TILES
+       LOG_END,
+#endif
+       TEXTURES };
 static uint8_t tiles[TEXTURES][256];
 static uint16_t palette[4][TEXTURES][8];
 
@@ -56,6 +60,21 @@ void textures_init(void)
             tiles[m][16*y+x]=(uint8_t)value;
         }
     }
+#ifdef MC_CUSTOM_TILES
+    memcpy(tiles[LOG_END],tiles[LOG],256);
+    for (int l=0;l<4;l++) memcpy(palette[l][LOG_END],palette[l][LOG],sizeof(palette[l][LOG]));
+    static const struct { int id; uint8_t data[256],colors[24]; } custom[]={
+#include "local_tiles.inc"
+    };
+    for (unsigned i=0;i<sizeof(custom)/sizeof(custom[0]);i++) {
+        int m=custom[i].id;
+        memcpy(tiles[m],custom[i].data,256);
+        for (int l=0;l<4;l++) for (int t=0;t<8;t++) {
+            const uint8_t *c=&custom[i].colors[t*3];
+            palette[l][m][t]=rgb(c[0]*light[l]/255,c[1]*light[l]/255,c[2]*light[l]/255);
+        }
+    }
+#endif
 }
 
 static inline Vertex mix(Vertex a,Vertex b,float t)
@@ -207,6 +226,10 @@ static void face(View *v,const Quad *q)
     v->stats.submitted++;
     int mat=q->material;
     if (mat==GRASS && d!=1) mat=SIDE_GRASS;
+#ifdef MC_CUSTOM_TILES
+    if (d==1 && mat==LOG) mat=LOG_END;
+    if (d==1 && mat==GRASS && q->sign<0) mat=EARTH;
+#endif
     int light=d==1?(q->sign>0?3:0):(d==0?2:1);
     polygon(v,near?clipped:raw,n,mat,light);
 }
