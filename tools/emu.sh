@@ -27,7 +27,7 @@ if mode: args+=['--sd','card.img'+os.environ.get('SD_ROUTE',',cs=15')]
 p=subprocess.Popen(args,
                    stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace')
 signal.signal(signal.SIGALRM, lambda *_: p.kill())
-signal.alarm(150)
+signal.alarm(45 if mode else 150)
 samples=[]
 try:
     for line in p.stdout:
@@ -37,7 +37,7 @@ try:
         if mode:
             if 'terrain: op=' in line and 'ok=1 disk=1 failed=0' not in line:
                 sys.exit('world I/O failed')
-            if (mode=='save' and 'stream: op=1 ' in line) or (mode=='reload' and 'world replay changes=1' in line):
+            if (mode=='save' and 'stream: op=1 ' in line) or (mode=='reload' and 'world replay changes=1 y=7' in line):
                 samples=[1]*3
                 break
             continue

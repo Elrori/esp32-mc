@@ -85,6 +85,11 @@ static void display(void *arg)
         ENTER_BUS();
         lcd_present(f.pixels,f.pattern,f.number);
         EXIT_BUS();
+#ifdef CONFIG_MC_WORLD_TEST
+        // A full frame queue can otherwise reacquire the virtual bus before
+        // the lower-priority journal writer is scheduled.
+        vTaskDelay(1);
+#endif
         int64_t now=esp_timer_get_time();
         xQueueSend(available,&f.pixels,portMAX_DELAY);
         unsigned current=f.pattern?SCENES+f.pattern:f.scene;
@@ -222,6 +227,8 @@ static void draw(void *arg)
                     exploring=true;
                     loaded=SCENES;
                     walking=spawn_player(w,&player);
+                    player.yaw=3.14159265f;
+                    player.pitch=-.12f;
                     if (!walking) {
                         ESP_LOGW("terrain","no spawn, returning to demo");
                         exploring=false;
@@ -242,17 +249,19 @@ static void draw(void *arg)
             pressed&=A;
         }
 #ifdef CONFIG_MC_WORLD_TEST
+        ESP_ERROR_CHECK(number<1000 ? ESP_OK : ESP_ERR_TIMEOUT);
         if (!busy && !exploring && number>5) { keys=B; pressed=START; }
         if (!busy && exploring && !tested) {
             ESP_ERROR_CHECK(disk && !fault ? ESP_OK : ESP_FAIL);
             player.pitch=-1.48f;
             if (!job.changes) {
+                ESP_LOGI("test","digging at y=%d",(int)player.pos[1]);
                 pressed=L;
                 tested=true;
             } else {
                 Hit h;
                 ESP_ERROR_CHECK(pick(w,eyes(&player),5,&h) ? ESP_OK : ESP_FAIL);
-                ESP_LOGI("test","world replay changes=%u",job.changes);
+                ESP_LOGI("test","world replay changes=%u y=%d",job.changes,(int)player.pos[1]);
                 tested=true;
             }
         }
