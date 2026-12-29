@@ -141,8 +141,16 @@ bool mesh_update(World *w,const World *src,const int cell[3])
                     p[d]=k; p[a]=i+u; p[b]=j+v;
                     int m=w->block[p[2]][p[0]][p[1]];
                     p[d]=neighbor;
-                    if (m && neighbor>=0 && neighbor<size[d] &&
-                        w->block[p[2]][p[0]][p[1]]) m=0;
+                    if (m && neighbor>=0 && neighbor<size[d]) {
+                        int other=w->block[p[2]][p[0]][p[1]];
+                        if (other && d==1) {
+                            // A slab never touches the block above it.
+                            if ((sign>0?m:other)!=SLAB) m=0;
+                        } else if (other) {
+                            if (other==SLAB && m!=SLAB) m|=UPPER_STRIP;
+                            else m=0;
+                        }
+                    }
                     mask[v][u]=(uint8_t)m;
                     w->exposed+=(m!=0);
                 }
@@ -150,9 +158,11 @@ bool mesh_update(World *w,const World *src,const int cell[3])
                     int m=mask[v][u];
                     if (!m) { u++; continue; }
                     int end=u+1;
-                    while (end<SECTION && mask[v][end]==m) end++;
+                    bool partial=d!=1 && (m==SLAB || (m&UPPER_STRIP));
+                    if (!(partial && a==1))
+                        while (end<SECTION && mask[v][end]==m) end++;
                     int top=v+1;
-                    while (top<SECTION) {
+                    while (top<SECTION && !(partial && b==1)) {
                         int x=u;
                         while (x<end && mask[top][x]==m) x++;
                         if (x!=end) break;

@@ -18,20 +18,20 @@ static void outline(int w)
     memset(color,0,sizeof(color));
     color[0]=color[w*VIEW_H+1]=0xbeef;
     for (int i=0;i<w*VIEW_H;i++) depth[i]=4000;
-    target_face(c,w,color+1,depth,cell,normal,0);
+    target_face(c,w,color+1,depth,cell,normal,0,ROCK);
     int edge=count(w);
     assert(edge>=100 && edge<=140);
-    target_face(c,w,color+1,depth,cell,normal,10);
+    target_face(c,w,color+1,depth,cell,normal,10,ROCK);
     assert(count(w)>edge);
     memset(color+1,0,w*VIEW_H*sizeof(*color));
     for (int i=0;i<w*VIEW_H;i++) depth[i]=6000;
-    target_face(c,w,color+1,depth,cell,normal,10);
+    target_face(c,w,color+1,depth,cell,normal,10,ROCK);
     assert(!count(w));
     for (int j=0;j<100;j++) {
         c.z=2.5f+j*.01f;
         c.yaw=j*.05f;
         c.pitch=1.48f-j*.03f;
-        target_face(c,w,color+1,depth,cell,normal,99);
+        target_face(c,w,color+1,depth,cell,normal,99,ROCK);
     }
     assert(color[0]==0xbeef && color[w*VIEW_H+1]==0xbeef);
     for (int i=0;i<w*VIEW_H;i++) assert(depth[i]==6000);

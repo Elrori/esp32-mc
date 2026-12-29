@@ -19,7 +19,7 @@ typedef struct {
     Stats stats;
 } View;
 
-enum { SIDE_GRASS=MAT_COUNT, LOG_END, TEXTURES };
+enum { SIDE_GRASS=FURNACE+1, LOG_END, TEXTURES };
 _Static_assert(LOG_END==14,"EMTX v1 tile IDs");
 static unsigned sun=255;
 static uint16_t original[4][TEXTURES][8];
@@ -259,7 +259,9 @@ static void polygon(View *v,Vertex *p,int n,int mat,int light)
 static void face(View *v,const Quad *q)
 {
     int d=q->axis, a=d==2?0:d+1, b=d==0?2:d-1;
-    if ((v->eye[d]-q->start[d])*q->sign<=0) return;
+    int mat=q->material&~UPPER_STRIP;
+    bool half_top=mat==SLAB && d==1 && q->sign>0;
+    if ((v->eye[d]-q->start[d]+(half_top?.5f:0.f))*q->sign<=0) return;
     float p[3];
     for (int i=0;i<3;i++) p[i]=q->start[i]-v->eye[i];
     // A sphere centered on the face bounds the rectangle. Use a conservative
@@ -268,6 +270,9 @@ static void face(View *v,const Quad *q)
     if (d==0) { cy+=.5f*q->du; cz+=.5f*q->dv; }
     if (d==1) { cz+=.5f*q->du; cx+=.5f*q->dv; }
     if (d==2) { cx+=.5f*q->du; cy+=.5f*q->dv; }
+    if (half_top) cy-=.5f;
+    else if (d!=1 && mat==SLAB) cy-=.25f;
+    else if (q->material&UPPER_STRIP) cy+=.25f;
     float h0=cx*v->sy+cz*v->cy;
     float z0=cy*v->sp+h0*v->cp;
     float bound=.66f*(q->du+q->dv);
@@ -276,8 +281,15 @@ static void face(View *v,const Quad *q)
     Vertex raw[4],clipped[6];
     unsigned outside=31;
     float half=v->width*.5f/FOCUS;
+    float du=q->du,dv=q->dv;
+    if (half_top) p[1]-=.5f;
+    if (d!=1 && (mat==SLAB || (q->material&UPPER_STRIP))) {
+        if (a==1) du=.5f;
+        else dv=.5f;
+    }
     for (int i=0;i<4;i++) {
-        float u=(i==1 || i==2)?q->du:0, w=(i>=2)?q->dv:0;
+        float u=(i==1 || i==2)?du:0, w=(i>=2)?dv:0;
+        if (q->material&UPPER_STRIP) { if (a==1) u+=.5f; else w+=.5f; }
         p[a]=q->start[a]-v->eye[a]+u;
         p[b]=q->start[b]-v->eye[b]+w;
         float h=p[0]*v->sy+p[2]*v->cy;
@@ -292,7 +304,7 @@ static void face(View *v,const Quad *q)
     int n=near?clip(raw,clipped):4;
     if (n<3) return;
     v->stats.submitted++;
-    int mat=q->material;
+    if (mat==SLAB) mat=BRICK;
     if (mat==GRASS && d!=1) mat=SIDE_GRASS;
     if (d==1 && mat==LOG) mat=LOG_END;
     if (d==1 && mat==GRASS && q->sign<0) mat=EARTH;
@@ -399,14 +411,14 @@ static void stroke(int width,uint16_t *pixels,const uint16_t *buffer,Vertex a,Ve
 }
 
 void target_face(Camera c,int width,uint16_t *pixels,const uint16_t *depth,
-                 const int cell[3],const int normal[3],unsigned cracks)
+                 const int cell[3],const int normal[3],unsigned cracks,int material)
 {
     int d=normal[0]?0:normal[1]?1:normal[2]?2:-1;
     if (d<0) return;
     int a=(d+1)%3,b=(d+2)%3;
     float sy=sinf(c.yaw),cy=cosf(c.yaw),sp=sinf(c.pitch),cp=cosf(c.pitch);
     float p[]={cell[0]-c.x,cell[1]-c.y,cell[2]-c.z};
-    if (normal[d]>0) p[d]++;
+    if (normal[d]>0) p[d]+=d==1?block_height(material):1.f;
     static const uint8_t uv[][2]={
         {0,0},{16,0},{16,16},{0,16},
         {8,8},{6,6},{7,4},{4,1},{10,9},{13,8},{15,10},{7,11},{4,13},{8,15},{12,4}
@@ -420,9 +432,67 @@ void target_face(Camera c,int width,uint16_t *pixels,const uint16_t *depth,
         float q[]={p[0],p[1],p[2]};
         q[a]+=(uv[i][0]+.25f)/16.5f;
         q[b]+=(uv[i][1]+.25f)/16.5f;
+        if (d!=1) q[1]=p[1]+(q[1]-p[1])*block_height(material);
         float h=q[0]*sy+q[2]*cy;
         points[i]=(Vertex){q[0]*cy-q[2]*sy,q[1]*cp-h*sp,q[1]*sp+h*cp,0,0};
     }
+    uint16_t outline=(material==SAND || material==SNOW)?0x2145:0xffec;
     for (unsigned i=0;i<4+(cracks>10?10:cracks);i++)
-        stroke(width,pixels,depth,points[edges[i][0]],points[edges[i][1]],i<4?0xffec:0x1082);
+        stroke(width,pixels,depth,points[edges[i][0]],points[edges[i][1]],i<4?outline:0x1082);
+}
+
+// Small isometric in-hand block. Use the active terrain palette, including SD.
+static uint16_t sample_tile(int mat,int light,int u,int v)
+{
+    unsigned idx=tiles[mat][(v&15)*16+(u&15)];
+    return palette[light][(idx&8)?GRASS:mat][idx&7];
+}
+
+void held_block(uint16_t *pixels,int width,unsigned material,float swing)
+{
+    if (!material || material>=MAT_COUNT) return;
+    int mat=material==SLAB?BRICK:(int)material;
+    int side=mat==GRASS?SIDE_GRASS:mat;
+    int top=mat==LOG?LOG_END:mat;
+    int height=material==SLAB?6:12;
+    int x0=width-17-(int)(12*swing),y0=87-(int)(9*swing);
+    for (int x=-12;x<12;x++) {
+        int slope=(x<0?-1-x:x)/2;
+        for (int y=slope-6;y<6-slope;y++) {
+            int u=(x+2*y+24)/3,v=(2*y-x+23)/3;
+            pixels[(y0+y)*width+x0+x]=sample_tile(top,3,u,v);
+        }
+        for (int y=0;y<height;y++) {
+            int u=((x<0?x+12:x)*4)/3;
+            pixels[(y0+6-slope+y)*width+x0+x]=
+                sample_tile(side,x<0?2:1,u,(height-1-y)*4/3);
+        }
+    }
+}
+
+// One short burst at a time, no heap allocation or persistent entities.
+void fragments(Camera c,int width,uint16_t *pixels,const uint16_t *depth,Debris burst)
+{
+    if (!burst.material || burst.material>=MAT_COUNT || burst.age>=.32f) return;
+    static const int8_t velocity[6][3]={
+        {-5,5,-2},{2,3,6},{-3,2,4},{4,6,-4},{6,2,1},{-2,7,-5}
+    };
+    int mat=burst.material==SLAB?BRICK:(int)burst.material;
+    float sy=sinf(c.yaw),cy=cosf(c.yaw),sp=sinf(c.pitch),cp=cosf(c.pitch);
+    float t=burst.age;
+    for (int i=0;i<6;i++) {
+        float x=burst.x-c.x+velocity[i][0]*.32f*t;
+        float y=burst.y-c.y+velocity[i][1]*.4f*t-6*t*t;
+        float z=burst.z-c.z+velocity[i][2]*.32f*t;
+        float forward=x*sy+z*cy,d=y*sp+forward*cp;
+        if (d<NEAR_PLANE) continue;
+        int u=width/2+(int)((x*cy-z*sy)*FOCUS/d);
+        int v=VIEW_H/2-(int)((y*cp-forward*sp)*FOCUS/d);
+        if ((unsigned)u>=(unsigned)(width-1) || (unsigned)v>=VIEW_H-1) continue;
+        for (int j=0;j<4;j++) {
+            int k=(v+j/2)*width+u+j%2;
+            if (depth[k]<DEPTH_SCALE/d)
+                pixels[k]=sample_tile(mat,2+i%2,i*3+j%2,i*7+j/2);
+        }
+    }
 }

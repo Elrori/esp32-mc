@@ -15,7 +15,6 @@ menu "esp-mc"
     config MC_LCD_MHZ
         int "Requested SPI clock in MHz"
         range 10 80
-        default 40 if MC_LANDSCAPE
         default 80
     config MC_SPI_MODE
         int "SPI mode (check panel datasheet)"

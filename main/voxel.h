@@ -3,7 +3,10 @@
 #include <stdint.h>
 
 enum { SX=64, SY=32, SZ=64, SECTION=16, MAX_QUADS=32768, VIEW_H=120, MAX_W=160 };
-enum Material { AIR, GRASS, EARTH, ROCK, SAND, LOG, PINE, GOLD, WATER, BRICK, SNOW, COPPER, FURNACE, MAT_COUNT };
+enum Material { AIR, GRASS, EARTH, ROCK, SAND, LOG, PINE, GOLD, WATER, BRICK, SNOW, COPPER, FURNACE, SLAB, MAT_COUNT };
+// Bottom-aligned solids. Mesh-only flags are never stored in the world.
+enum { UPPER_STRIP=128 };
+static inline float block_height(int mat) { return mat==SLAB?.5f:1.f; }
 enum Scene { VALLEY, FOREST, CAVERN, PLAIN, SCENES };
 typedef struct {
     uint8_t start[3], axis, du, dv, material;
@@ -32,4 +35,8 @@ void marker(Camera c,int width,uint16_t *pixels,const uint16_t *depth,
             float x,float y,float z,uint16_t color);
 Stats render(const World *world, Camera camera, int width, uint16_t *color, uint16_t *depth);
 void target_face(Camera camera,int width,uint16_t *pixels,const uint16_t *depth,
-                 const int cell[3],const int normal[3],unsigned cracks);
+                 const int cell[3],const int normal[3],unsigned cracks,int material);
+
+typedef struct { float x,y,z,age; unsigned material; } Debris;
+void held_block(uint16_t *pixels,int width,unsigned material,float swing);
+void fragments(Camera c,int width,uint16_t *pixels,const uint16_t *depth,Debris burst);

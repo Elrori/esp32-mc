@@ -7,3 +7,4 @@
 /managed_components/
 /out/
 __pycache__/
+!sdkconfig.landscape40

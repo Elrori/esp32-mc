@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        panel: [square, landscape]
+        panel: [square, landscape, landscape40]
     container: espressif/idf:v5.4.2
     steps:
       - uses: actions/checkout@v4
@@ -45,19 +45,19 @@ jobs:
           idf.py -B build-probe -D "SDKCONFIG=$PWD/build-probe/sdkconfig" -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.landscape;sdkconfig.probe' build
           grep -qx CONFIG_MC_SD_PROBE=y build-probe/sdkconfig
       - name: Build the SD test image
-        if: matrix.panel == 'square'
+        if: matrix.panel != 'landscape40'
         shell: bash
         run: |
           . "$IDF_PATH/export.sh"
-          printf 'CONFIG_MC_WORLD_TEST=y\n' >> build-square/sdkconfig
-          sed -i '/^# CONFIG_MC_WORLD_TEST is not set/d' build-square/sdkconfig
-          bash tools/build.sh square
-          grep -qx CONFIG_MC_WORLD_TEST=y build-square/sdkconfig
+          printf 'CONFIG_MC_WORLD_TEST=y\n' >> build-${{ matrix.panel }}/sdkconfig
+          sed -i '/^# CONFIG_MC_WORLD_TEST is not set/d' build-${{ matrix.panel }}/sdkconfig
+          bash tools/build.sh ${{ matrix.panel }}
+          grep -qx CONFIG_MC_WORLD_TEST=y build-${{ matrix.panel }}/sdkconfig
       - uses: actions/upload-artifact@v4
-        if: matrix.panel == 'square'
+        if: matrix.panel != 'landscape40'
         with:
-          name: ci-only-sd-test-do-not-flash
-          path: build-square/esp-mc-square.bin
+          name: ci-only-sd-test-do-not-flash-${{ matrix.panel }}
+          path: build-${{ matrix.panel }}/esp-mc-${{ matrix.panel }}.bin
           retention-days: 1
   emulator:
     needs: firmware
@@ -65,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        panel: [square, landscape]
+        panel: [square, landscape, landscape40]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -76,20 +76,20 @@ jobs:
           path: image
       - run: bash tools/emu.sh image/esp-mc-${{ matrix.panel }}.bin
       - uses: actions/download-artifact@v4
-        if: matrix.panel == 'square'
+        if: matrix.panel != 'landscape40'
         with:
-          name: ci-only-sd-test-do-not-flash
+          name: ci-only-sd-test-do-not-flash-${{ matrix.panel }}
           path: testimage
       - name: Stream and replay one edit on a disposable FAT card
-        if: matrix.panel == 'square'
+        if: matrix.panel != 'landscape40'
         run: |
           set -o pipefail
           command -v mkfs.fat || sudo apt-get install -y dosfstools
           truncate -s 64M card.img
           mkfs.fat -F 32 card.img
-          if ! bash tools/emu.sh testimage/esp-mc-square.bin save 2>&1 | tee save.log; then
+          if ! bash tools/emu.sh testimage/esp-mc-${{ matrix.panel }}.bin save 2>&1 | tee save.log; then
             grep -q 'sd: mount failed' save.log || exit 1
             export SD_ROUTE=""
-            bash tools/emu.sh testimage/esp-mc-square.bin save
+            bash tools/emu.sh testimage/esp-mc-${{ matrix.panel }}.bin save
           fi
-          bash tools/emu.sh testimage/esp-mc-square.bin reload
+          bash tools/emu.sh testimage/esp-mc-${{ matrix.panel }}.bin reload

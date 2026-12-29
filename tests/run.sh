@@ -29,3 +29,5 @@ gcc "${flags[@]}" main/render.c tests/pack.c -lm -o out/test-pack
 (cd "$fixture" && "$root/out/test-pack")
 gcc "${flags[@]}" main/world.c main/player.c main/render.c tests/feedback.c -lm -o out/test-feedback
 out/test-feedback
+gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c main/render.c tests/slab.c -lm -o out/test-slab
+(cd "$fixture" && "$root/out/test-slab")

@@ -100,6 +100,7 @@ int pack_action(Pack *p,Menu m)
 
 int pack_edit(Pack *p,unsigned mat,bool place)
 {
+    if (mat==SLAB) mat=BRICK;
     if (place) {
         for (int i=0;i<BAR_SIZE-1;i++) if (hotbar[i]==mat) {
             if (!p->qty[mat]) return NEED;

@@ -244,6 +244,8 @@ static void draw(void *arg)
     Pack pack={0};
     Survival state={0};
     Mining mining={0};
+    Debris burst={0};
+    int64_t swing_start=-300000;
     float peak=0;
     bool hurt=false,dead=false;
     int64_t day_us=0,pick_after=0;
@@ -272,6 +274,7 @@ static void draw(void *arg)
         float dt=clamp((now-previous)*.000001f,0,.1f);
         int64_t last_frame=previous;
         previous=now;
+        if (burst.material) burst.age+=dt;
         if (busy && (unsigned)(now-last_frame)>worst) worst=(unsigned)(now-last_frame);
         if (busy && xQueueReceive(finished,&job,0)==pdTRUE) {
             busy=false;
@@ -288,6 +291,15 @@ static void draw(void *arg)
                 notice_end=now+1400000;
             }
             if (job.ok && job.kind!=ACTION) {
+                if (job.kind==LOAD || job.kind==SHIFT) burst=(Debris){0};
+                if (job.kind==CHANGE) {
+                    swing_start=now;
+                    Hit broken;
+                    if (!job.place && pick(w,eyes(&job.player),5,&broken))
+                        burst=(Debris){broken.cell[0]+.5f,
+                            broken.cell[1]+block_height(broken.material)*.5f,
+                            broken.cell[2]+.5f,0,broken.material};
+                }
                 World *tmp=w; w=stage; stage=tmp;
                 ox=job.ox+job.dx;
                 oy=job.oy+job.dy;
@@ -364,6 +376,7 @@ static void draw(void *arg)
         }
         if (pressed&START) {
             scene=exploring?VALLEY:(scene+1)%SCENES;
+            burst=(Debris){0};
             exploring=survival=bag=false;
             automatic=true;
             walking=false;
@@ -438,6 +451,7 @@ static void draw(void *arg)
                 player.speed[1]=0;
                 jump=false;
             }
+            unsigned building=survival?hotbar[slot]:material;
             Hit target;
             bool selected=false;
             if (walking) {
@@ -457,7 +471,7 @@ static void draw(void *arg)
                     bool wet=!hover && player_wet(w,&player);
                     if (wet && !modifier && (keys&A)) m.jump=true;
                     if (exploring && hover) {
-                        float lift=modifier?((keys&(UP|DOWN|LEFT|RIGHT|A))?0:-1):!!(keys&A);
+                        float lift=modifier?((keys&(UP|DOWN|LEFT|RIGHT|A|R))?0:-1):!!(keys&A);
                         player_hover(w,&player,m,lift);
                     } else player_step(w,&player,m);
                     if (survival) {
@@ -474,6 +488,8 @@ static void draw(void *arg)
                 }
                 camera=eyes(&player);
                 selected=pick(w,camera,5.f,&target);
+                building=survival?hotbar[slot]:material;
+                if (modifier && building==BRICK) building=SLAB;
                 if (exploring && !busy) {
                     int dx=frontier_shift(player.pos[0]), dz=frontier_shift(player.pos[2]);
                     int dy=frontier_vertical(oy,player.pos[1]);
@@ -499,7 +515,7 @@ static void draw(void *arg)
                     } else if (!dead && (dx || dy || dz || dig || (pressed&R))) {
                         job=(Request){.kind=(dx||dy||dz)?SHIFT:CHANGE,.src=w,.dst=stage,
                             .player=player,.ox=ox,.oy=oy,.oz=oz,.dx=dx,.dy=dy,.dz=dz,.place=(pressed&R)!=0,
-                            .survival=survival,.pack=pack,.state=state,.material=survival?hotbar[slot]:material,.started=now};
+                            .survival=survival,.pack=pack,.state=state,.material=building,.started=now};
                         xQueueSend(jobs,&job,portMAX_DELAY);
                         busy=true;
                         worst=0;
@@ -512,8 +528,13 @@ static void draw(void *arg)
                     }
                 } else if (!exploring && !busy && (pressed&(L|R))) {
                     int64_t edit_start=esp_timer_get_time();
-                    if (edit(w,stage,&player,(pressed&R)!=0,material)) {
+                    if (edit(w,stage,&player,(pressed&R)!=0,building)) {
                         World *tmp=w; w=stage; stage=tmp;
+                        swing_start=now;
+                        if (!(pressed&R) && selected)
+                            burst=(Debris){target.cell[0]+.5f,
+                                target.cell[1]+block_height(target.material)*.5f,
+                                target.cell[2]+.5f,0,target.material};
                         selected=pick(w,camera,5.f,&target);
                         ESP_LOGI("edit","mesh_us=%u quads=%u",
                                  (unsigned)(esp_timer_get_time()-edit_start),w->count);
@@ -528,10 +549,11 @@ static void draw(void *arg)
             daylight(survival?sunlight(state.life.clock):255);
             f.stats=render(w,camera,WIDTH,f.pixels,depth);
             if (walking) {
+                fragments(camera,WIDTH,f.pixels,depth,burst);
                 if (selected) {
                     unsigned cracks=survival && mining.required?
                         1+9*mining.elapsed/mining.required:0;
-                    target_face(camera,WIDTH,f.pixels,depth,target.cell,target.normal,cracks);
+                    target_face(camera,WIDTH,f.pixels,depth,target.cell,target.normal,cracks,target.material);
                 }
                 if (exploring) {
                     altitude(f.pixels,oy+(int)floorf(player.pos[1]),hover);
@@ -539,6 +561,11 @@ static void draw(void *arg)
                     for (int y=0;y<4;y++) for (int x=0;x<4;x++)
                         f.pixels[(survival?4+y:VIEW_H-8+y)*WIDTH+x+(survival?28:12)]=state;
                 }
+                float swing=now-swing_start<240000?sinf((now-swing_start)*.00001308997f):0;
+                if (survival && mining.required) swing=fabsf(sinf(mining.elapsed*.01309f));
+                unsigned held_id=building==KILN?FURNACE:building;
+                if (!survival || (pack.qty[hotbar[slot]] && !(building==KILN && state.kiln.mat)))
+                    held_block(f.pixels,WIDTH,held_id,swing);
                 uint16_t indicator=material==BRICK?0xe408:material==LOG?0x92a4:0xbdf7;
                 if (survival) {
                     for (int i=0;i<MAX_DROPS;i++) {

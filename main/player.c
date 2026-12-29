@@ -29,8 +29,11 @@ static bool blocked(const World *w,const float pos[3])
     }
     for (int z=a[2];z<=b[2];z++)
     for (int x=a[0];x<=b[0];x++)
-    for (int y=a[1];y<=b[1];y++)
-        if (solid(w,x,y,z)) return true;
+    for (int y=a[1];y<=b[1];y++) {
+        if (!solid(w,x,y,z)) continue;
+        if (x<0 || x>=SX || y<0 || y>=SY || z<0 || z>=SZ) return true;
+        if (pos[1]+EPS<y+block_height(w->block[z][x][y])) return true;
+    }
     return false;
 }
 
@@ -41,6 +44,7 @@ bool spawn_player(const World *w,Player *p)
         int x=SX/2+(r%2?-(r+1)/2:r/2),z=SZ/2;
         for (int y=SY-2;y>0;y--) {
             Player q={.pos={x+.5f,y,z+.5f},.pitch=-.45f,.grounded=true};
+            q.pos[1]=y-1+block_height(w->block[z][x][y-1]);
             if (solid(w,x,y-1,z) && w->block[z][x][y]==AIR && !blocked(w,q.pos)) {
                 *p=q;
                 return true;
@@ -65,9 +69,24 @@ static void slide(const World *w,Player *p,int axis)
         float old=p->pos[axis];
         p->pos[axis]+=delta/count;
         if (!blocked(w,p->pos)) continue;
-        if (delta>0) p->pos[axis]=ceilf(old+hi[axis]-EPS)-hi[axis];
+        if (axis!=1 && p->grounded) {
+            // Check headroom at both ends, then settle onto the raised surface.
+            float raised[3]={p->pos[0],p->pos[1]+.5f,p->pos[2]};
+            if (!blocked(w,raised)) {
+                raised[axis]=old;
+                if (!blocked(w,raised)) {
+                    p->pos[1]+=.5f;
+                    continue;
+                }
+            }
+        }
+        if (axis==1 && delta<0) {
+            // Substeps are shorter than half a block. Land on the next
+            // half-grid boundary, including an integer full block top.
+            p->pos[1]=floorf((old+EPS)*2.f)*.5f;
+            p->grounded=true;
+        } else if (delta>0) p->pos[axis]=ceilf(old+hi[axis]-EPS)-hi[axis];
         else if (delta<0) p->pos[axis]=floorf(old+lo[axis]+EPS)-lo[axis];
-        if (axis==1 && delta<0) p->grounded=true;
         p->speed[axis]=0;
         return;
     }
@@ -126,7 +145,24 @@ bool pick(const World *w,Camera c,float reach,Hit *h)
     }
     while (inside(h->cell) && h->distance<=reach) {
         int m=w->block[h->cell[2]][h->cell[0]][h->cell[1]];
-        if (m!=AIR && m!=WATER) { h->material=m; return true; }
+        if (m!=AIR && m!=WATER) {
+            float top=h->cell[1]+block_height(m);
+            float y=origin[1]+dir[1]*h->distance;
+            if (m!=SLAB || y<top || (y==top && dir[1]<0)) {
+                h->material=m;
+                return true;
+            }
+            if (dir[1]<-1e-6f) {
+                float t=(top-origin[1])/dir[1];
+                if (t<=reach && t<=next[0] && t<=next[2]) {
+                    h->distance=t;
+                    h->normal[0]=h->normal[2]=0;
+                    h->normal[1]=1;
+                    h->material=m;
+                    return true;
+                }
+            }
+        }
         int axis=next[1]<next[0]?1:0;
         if (next[2]<next[axis]) axis=2;
         h->distance=next[axis];
