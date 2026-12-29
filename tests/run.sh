@@ -36,3 +36,6 @@ gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c mai
 python3 -B tests/compact.py "$fixture"
 gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c tests/export.c -lm -o out/test-export
 (cd "$fixture" && "$root/out/test-export")
+gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c main/render.c main/bag.c tests/p8.c -lm -o out/test-p8
+(cd "$fixture" && "$root/out/test-p8")
+python3 -B tools/compact_mc2.py "$fixture/00000338.MC2" --out-dir "$fixture/export"

@@ -12,7 +12,7 @@ typedef struct {
 } SectionEntry;
 typedef struct {
     uint32_t seed,clock;
-    unsigned count,legacy,hits,misses,used;
+    unsigned count,legacy,records,hits,misses,used;
     Change log[2*MAX_CHANGES];
     uint16_t next[2*MAX_CHANGES],heads[BUCKETS];
     SectionEntry cache[CACHE_SLOTS];

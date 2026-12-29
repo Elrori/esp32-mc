@@ -16,23 +16,36 @@ def decode(data, seed):
     if len(data) % RECORD.size or len(data) > LIMIT * RECORD.size:
         raise ValueError("partial record or excessive journal size")
     latest = {}
+    expanded = 0
     for i, (s, seq, x, z, packed, crc) in enumerate(RECORD.iter_unpack(data)):
         pos = i * RECORD.size
         if s != seed or seq != i or zlib.crc32(data[pos:pos+20]) != crc:
             raise ValueError(f"seed, sequence or CRC error at record {i}")
+        count = gap = 0
         if packed >> 21 == 0x4D2:
             block = packed >> 17 & 15
         elif packed >> 24 == 0xA5 and (packed >> 17 & 127) == 16:
             block = 16
+        elif packed >> 27 == 0x1C and (packed >> 17 & 31):
+            count, gap = packed >> 17 & 31, packed >> 22 & 31
         else:
             raise ValueError(f"unsupported material or tag at record {i}")
         y = (packed >> 8 & 511) - 64
         if x % 16 or z % 16 or not (-BOUND <= x < BOUND and -BOUND <= z < BOUND
                                    and -64 < y <= 319):
             raise ValueError(f"coordinate error at record {i}")
-        key = (x + (packed & 15), y, z + (packed >> 4 & 15))
-        # Keep explicit AIR overrides of terrain and legacy MC1 blocks.
-        latest[key] = (block, x, z, packed)
+        expanded += 1 + count + gap
+        if expanded > LIMIT or count + gap >= 32 or y-gap <= -64 or y+count > 319:
+            raise ValueError(f"invalid column or capacity at record {i}")
+        # Expand a sand transaction to canonical single-cell overrides.
+        # Explicit AIR must survive even when it covers seed or MC1 blocks.
+        for level in range(y-gap, y+count+1):
+            key = (x + (packed & 15), level, z + (packed >> 4 & 15))
+            cell = packed
+            if count:
+                block = 4 if level < y-gap+count else 0
+                cell = (0x4D2 << 21) | (block << 17) | ((level+64) << 8) | (packed & 255)
+            latest[key] = (block, x, z, cell)
     return latest
 
 

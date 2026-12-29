@@ -13,7 +13,8 @@ typedef struct { float x,y,z,u,v; } Vertex;
 typedef struct { float x,z,u,v; } Edge;
 typedef struct {
     float eye[3], sy,cy,sp,cp;
-    float kx,ky;
+    float kx,ky,far_z;
+    bool fog;
     int width;
     uint16_t *pixels,*depth;
     Stats stats;
@@ -324,7 +325,7 @@ static void face(View *v,const Quad *q,int shade)
     float h0=cx*v->sy+cz*v->cy;
     float z0=cy*v->sp+h0*v->cp;
     float bound=.66f*(q->du+q->dv);
-    if (z0+bound<NEAR_PLANE || fabsf(cx*v->cy-cz*v->sy)>z0*v->kx+bound ||
+    if (z0+bound<NEAR_PLANE || z0-bound>v->far_z || fabsf(cx*v->cy-cz*v->sy)>z0*v->kx+bound ||
         fabsf(cy*v->cp-h0*v->sp)>z0*v->ky+bound) return;
     Vertex raw[4],clipped[6];
     unsigned outside=31;
@@ -368,7 +369,7 @@ static void face(View *v,const Quad *q,int shade)
     int torch=shade>>1;
     int bank=shade&1;
     if (torch && (bank || (unsigned)(torch*52+47)>sun)) bank=1+torch;
-    if (!bank && z0>19.f) bank=z0>27.f?7:6;
+    if (v->fog && !bank && z0>19.f) bank=z0>27.f?7:6;
     light+=bank*4;
     polygon(v,near?clipped:raw,n,mat,light);
 }
@@ -404,6 +405,8 @@ Stats render(const World *world,Camera camera,int width,uint16_t *color,uint16_t
     float distances[MAX_GROUPS];
     float kx=width*.5f/FOCUS, ky=VIEW_H*.5f/FOCUS;
     v.kx=kx; v.ky=ky;
+    v.fog=!world->video.no_fog;
+    v.far_z=world->video.range==1?32.f:world->video.range==2?20.f:1024.f;
     float radius=.867f*SECTION;
     float rx=radius*sqrtf(1+kx*kx), ry=radius*sqrtf(1+ky*ky);
     for (unsigned i=0;i<world->groups;i++) {
@@ -411,7 +414,7 @@ Stats render(const World *world,Camera camera,int width,uint16_t *color,uint16_t
         float dx=g->center[0]-camera.x,dy=g->center[1]-camera.y,dz=g->center[2]-camera.z;
         float h=dx*v.sy+dz*v.cy;
         float x=dx*v.cy-dz*v.sy, y=dy*v.cp-h*v.sp,z=dy*v.sp+h*v.cp;
-        if (z+radius<NEAR_PLANE || fabsf(x)>kx*z+rx || fabsf(y)>ky*z+ry) continue;
+        if (z+radius<NEAR_PLANE || z-radius>v.far_z || fabsf(x)>kx*z+rx || fabsf(y)>ky*z+ry) continue;
         int j=count++;
         float distance=dx*dx+dy*dy+dz*dz;
         while (j>0 && distances[j-1]>distance) {
@@ -424,7 +427,26 @@ Stats render(const World *world,Camera camera,int width,uint16_t *color,uint16_t
     }
     for (int j=0;j<count;j++) {
         const Group *g=&world->group[order[j]];
-        for (unsigned i=g->first;i<g->first+g->count;i++) face(&v,&world->faces[i],world->shade[i]);
+        if (!world->batched) {
+            for (unsigned i=g->first;i<g->first+g->count;i++) face(&v,&world->faces[i],world->shade[i]);
+            continue;
+        }
+        // Faces arrive ordered by axis, cell plane, then sign. For any
+        // complete cell behind/ahead of the eye skip one whole facing.
+        const uint16_t *ends=world->ends[order[j]];
+        unsigned prev=0;
+        for (int d=0;d<3;d++) {
+            float eye=v.eye[d]-g->center[d]+SECTION/2;
+            for (int k=0;k<SECTION;k++,ends+=2) {
+                unsigned last=ends[1];
+                if (prev==last) continue;
+                unsigned start=eye>=k+1?ends[0]:prev;
+                unsigned stop=eye<=k?ends[0]:last;
+                for (unsigned i=g->first+start;i<g->first+stop;i++)
+                    face(&v,&world->faces[i],world->shade[i]);
+                prev=last;
+            }
+        }
     }
     return v.stats;
 }

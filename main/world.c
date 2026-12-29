@@ -186,13 +186,22 @@ static int exposure(const World *w,int x,int y,int z)
     return (sky?0:1) | (level<<1);
 }
 
-static bool build(World *w,const World *src,const int cell[3],bool full)
+// The renderer changes settings only at an idle terrain queue boundary.
+static Video active;
+void video_set(Video video)
+{
+    if (video_valid(video)) active=video;
+}
+
+bool mesh_update(World *w,const World *src,const int cell[3])
 {
     _Static_assert(SX%SECTION==0 && SY%SECTION==0 && SZ%SECTION==0,"whole sections");
     const int size[]={SX,SY,SZ};
     uint16_t mask[SECTION][SECTION];
     light_window(w,src,cell);
-    w->compact=!full && w->has_lights>=32;
+    w->batched=false;
+    w->video=active;
+    w->compact=active.light==LIGHT_FAST || (active.light==LIGHT_AUTO && w->has_lights>=32);
     if (src && src->compact!=w->compact) src=NULL;
     w->count=w->exposed=0;
     w->groups=0;
@@ -210,6 +219,7 @@ static bool build(World *w,const World *src,const int cell[3],bool full)
                 if (w->count+old->count>MAX_QUADS) return false;
                 memcpy(w->faces+w->count,src->faces+old->first,old->count*sizeof(Quad));
                 memcpy(w->shade+w->count,src->shade+old->first,old->count);
+                memcpy(w->ends[w->groups],src->ends[n],sizeof(w->ends[0]));
                 *g=*old;
                 g->first=w->count;
                 w->count+=old->count;
@@ -272,6 +282,8 @@ static bool build(World *w,const World *src,const int cell[3],bool full)
                     for (int y=v;y<top;y++) memset(&mask[y][u],0,(end-u)*sizeof(mask[0][0]));
                     u=end;
                 }
+                int run=(d*SECTION+k-origin[d])*2+(sign>0);
+                w->ends[w->groups][run]=w->count-g->first;
             }
         }
         g->count=w->count-g->first;
@@ -280,6 +292,7 @@ static bool build(World *w,const World *src,const int cell[3],bool full)
             w->groups++;
         }
     }
+    w->batched=true;
     return true;
 }
 
@@ -291,16 +304,4 @@ Camera camera_path(int scene,float seconds)
     if (scene==CAVERN) { c.y=10; c.pitch=-.08f; }
     if (scene==PLAIN) c.y=10;
     return c;
-}
-
-bool mesh_update(World *w,const World *src,const int cell[3])
-{
-    return build(w,src,cell,false);
-}
-
-// Full four-band baseline for matched scene measurements.
-bool mesh_reference(World *w)
-{
-    memset(w->above,0,sizeof(w->above));
-    return build(w,NULL,NULL,true);
 }

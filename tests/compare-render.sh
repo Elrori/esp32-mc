@@ -2,7 +2,7 @@
 # Compare current RGB565 and reciprocal depth against an earlier renderer.
 # Run from a Git checkout containing the selected revision.
 set -eu
-base=${1:-94302f74d9a978096ab1cdd8197b26983d99a2a3}
+base=${1:-baa8cd5f80dd328a5d9d375fccd2144b950bee85}
 mkdir -p out
 git show "$base:main/voxel.h" > out/voxel.h
 git show "$base:main/render.c" > out/previous.c

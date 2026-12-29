@@ -114,3 +114,26 @@ void build_ui(uint16_t *v,int w,const BuildBar *bar,int row)
         rect(v,w,x+2,109,12,8,swatch[bar->blocks[i]]);
     }
 }
+
+void video_screen(uint16_t *v,int w,Video video,int row,int message)
+{
+    static const char *const lighting[]={"HIGH  4","AUTO","FAST  2"};
+    static const char *const distance[]={"FULL","32","20"};
+    static const char *const title[]={"TORCH LIGHT","VIEW RANGE","DISTANT FOG"};
+    const char *value[]={lighting[video.light],distance[video.range],video.no_fog?"OFF":"ON"};
+    rect(v,w,0,0,w,120,0x1083);
+    rect(v,w,0,0,w,14,0x034b);
+    label(v,w,6,5,"VIDEO",0xffff);
+    label(v,w,w-55,5,"LEFT   RIGHT",0xa7fb);
+    for (int i=0;i<3;i++) {
+        int y=20+17*i;
+        if (row==i) rect(v,w,3,y,w-6,14,0x324b);
+        label(v,w,7,y+4,title[i],0xffff);
+        label(v,w,w-43,y+4,value[i],row==i?0xffcb:0xa7fb);
+    }
+    label(v,w,6,77,video.light==LIGHT_AUTO?"2 LEVELS AT 32 TORCHES":
+                    video.light==LIGHT_HIGH?"4 LEVELS AT ANY DENSITY":"2 LEVELS AT ANY DENSITY",0xbdd7);
+    label(v,w,6,90,message==1?"MESH FULL  TRY FAST":message==2?"RAM ONLY  B TO EXIT":
+                    "UP DOWN TO SELECT",message?0xfbc7:0xbdd7);
+    label(v,w,6,106,"A APPLY    B BACK",0x6ff9);
+}

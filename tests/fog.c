@@ -6,10 +6,8 @@
 
 static World w;
 static uint16_t colors[2][MAX_W*VIEW_H],z[2][MAX_W*VIEW_H];
-void clear_init(void);
-Stats clear_render(const World *,Camera,int,uint16_t*,uint16_t*);
 int main(void){
-    textures_init(); clear_init();
+    textures_init();
     for(int scene=0;scene<3;scene++){
         assert(world_generate(&w,scene));
         double dt[2]={0};
@@ -19,7 +17,8 @@ int main(void){
             for(int j=0;j<2;j++){
                 int k=(i+j)%2;
                 clock_t start=clock();
-                (k?clear_render:render)(&w,c,160,colors[k],z[k]);
+                w.video.no_fog=k;
+                render(&w,c,160,colors[k],z[k]);
                 dt[k]+=(double)(clock()-start)/CLOCKS_PER_SEC;
             }
             assert(!memcmp(z[0],z[1],sizeof(z[0])));

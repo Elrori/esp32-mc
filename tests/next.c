@@ -145,8 +145,10 @@ static void light_stress(void)
         printf("Torches=%d quads=%u peak=%u\n",n,w.count,peak);
     }
     unsigned compact=w.count;
-    assert(mesh_reference(&w) && compact<w.count && !w.compact);
+    video_set((Video){.light=LIGHT_HIGH});
+    assert(mesh_build(&w) && compact<w.count && !w.compact);
     printf("Dense room full=%u compact=%u\n",w.count,compact);
+    video_set((Video){.light=LIGHT_AUTO});
     assert(mesh_build(&w) && w.compact);
     // Alternate removal and replacement at section corners with overlapping light.
     for (int i=0;i<16;i++) {
@@ -247,6 +249,7 @@ int main(void)
     textures_init();
     effects();
     high_id();
+    video_set((Video){.light=LIGHT_AUTO});
     seams();
     stress_edits();
     light_stress();

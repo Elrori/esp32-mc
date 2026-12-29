@@ -209,6 +209,13 @@ void resolve_edit(Hit *h,bool place,uint8_t *mat)
 
 bool edit_layer(const World *src,World *stage,const Player *p,bool place,uint8_t mat,bool floor_locked)
 {
+    EditResult result;
+    return stage_edit(src,stage,p,place,mat,floor_locked,true,&result);
+}
+
+bool stage_edit(const World *src,World *stage,const Player *p,bool place,uint8_t mat,
+                bool floor_locked,bool ceiling,EditResult *out)
+{
     Hit h;
     if (src==stage || !pick(src,eyes(p),5.f,&h)) return false;
     if (place && (!mat || mat>=MAT_COUNT || mat==WATER || mat==DOUBLE_SLAB)) return false;
@@ -219,7 +226,29 @@ bool edit_layer(const World *src,World *stage,const Player *p,bool place,uint8_t
         if (old!=(mat==DOUBLE_SLAB?SLAB:AIR)) return false;
     }
     if (floor_locked && !h.cell[1]) return false;
+    int x=h.cell[0],y=h.cell[1],z=h.cell[2];
+    const uint8_t *col=src->block[z][x];
+    int top=y,bottom=y;
+    if (!place) while (top+1<SY && col[top+1]==SAND) top++;
+    if (mat==SAND || top>y) {
+        // Refuse incomplete columns at streaming boundaries. Never turn the
+        // bottom of a transient window into a permanent invisible floor.
+        if (top>y && top==SY-1 && !ceiling) return false;
+        while (bottom>0 && col[bottom-1]==AIR) bottom--;
+        if (!bottom) return false;
+    }
+    if (place) h.cell[1]=bottom;
+    memcpy(out->cell,h.cell,sizeof(h.cell));
+    out->mat=mat;
+    out->fall=(Fall){top-y,place?0:y-bottom};
     memcpy(stage->block,src->block,sizeof(stage->block));
-    stage->block[h.cell[2]][h.cell[0]][h.cell[1]]=place?mat:AIR;
+    if (top>y) {
+        uint8_t *dst=stage->block[z][x];
+        memset(dst+bottom,SAND,top-y);
+        memset(dst+bottom+top-y,AIR,y-bottom+1);
+        memcpy(stage->above,src->above,sizeof(stage->above));
+        return !blocked(stage,p->pos) && mesh_window(stage);
+    }
+    stage->block[z][x][bottom]=mat;
     return !blocked(stage,p->pos) && mesh_update(stage,src,h.cell);
 }

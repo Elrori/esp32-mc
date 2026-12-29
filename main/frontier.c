@@ -71,6 +71,26 @@ static void index_change(Frontier *f,Change c)
     f->heads[k]=i+1;
 }
 
+// The disk transaction contains the original removal and a contiguous
+// falling run. Expand only after the complete record and capacity are valid.
+static bool fits(const Frontier *f,Change c,Fall fall)
+{
+    unsigned span=1u+fall.count+fall.gap;
+    return valid(c) && span<=SY && (!fall.gap || fall.count) &&
+           (!fall.count || c.mat==AIR) && c.y-fall.gap>MIN_Y &&
+           c.y+fall.count<=MAX_Y && f->count-f->legacy+span<=MAX_CHANGES;
+}
+
+static void publish(Frontier *f,Change c,Fall fall)
+{
+    if (!fall.count) { index_change(f,c); return; }
+    c.y-=fall.gap;
+    for (int i=0;i<=fall.count+fall.gap;i++,c.y++) {
+        c.mat=i<fall.count?SAND:AIR;
+        index_change(f,c);
+    }
+}
+
 static bool replay(Frontier *f,bool legacy)
 {
     FILE *fp=fopen(f->path,"rb");
@@ -82,6 +102,7 @@ static bool replay(Frontier *f,bool legacy)
     while (fread(b,1,RECORD,fp)==RECORD) {
         int x=(int32_t)get(b+8),z=(int32_t)get(b+12);
         Change c={0};
+        Fall fall={0};
         if (legacy) {
             c=(Change){x,z,b[16],b[17]};
             ok=b[18]=='M' && b[19]==1 && c.y>0 && c.y<32 && c.mat<COPPER;
@@ -89,14 +110,17 @@ static bool replay(Frontier *f,bool legacy)
             // Aligned X/Z origin and packed offsets: x4 z4 y9 material4 or material7.
             unsigned v=get(b+16);
             bool wide=(v>>24)==0xa5;
-            ok=(wide || (v>>21)==0x4d2) && x==floor16(x) && z==floor16(z);
+            bool column=(v>>27)==0x1c;
+            if (column) fall=(Fall){(v>>17)&31,(v>>22)&31};
+            ok=((column && fall.count) || wide || (v>>21)==0x4d2) && x==floor16(x) && z==floor16(z);
             if (wide && ((v>>17)&127)<16) ok=false;
             c=(Change){x+(int)(v&15),z+(int)((v>>4)&15),
-                       MIN_Y+(int)((v>>8)&511),(v>>17)&(wide?127:15)};
+                       MIN_Y+(int)((v>>8)&511),column?AIR:(v>>17)&(wide?127:15)};
         }
         if (!ok || get(b)!=f->seed || get(b+4)!=seq || crc(b,20)!=get(b+20) ||
-            !valid(c) || seq>=MAX_CHANGES) { ok=false; break; }
-        index_change(f,c);
+            !fits(f,c,fall) || seq>=MAX_CHANGES) { ok=false; break; }
+        publish(f,c,fall);
+        if (!legacy) f->records++;
         seq++;
     }
     ok=ok && !ferror(fp);
@@ -135,24 +159,31 @@ static bool write_record(Frontier *f,unsigned seq,const uint8_t *b,size_t size)
     return ok;
 }
 
-bool frontier_append(Frontier *f,Change c)
+static bool append_edit(Frontier *f,Change c,Fall fall)
 {
-    unsigned seq=f->count-f->legacy;
-    if (f->failed || !valid(c) || seq>=MAX_CHANGES) return false;
+    unsigned seq=f->records;
+    if (f->failed || !fits(f,c,fall) || seq>=MAX_CHANGES) return false;
     if (*f->path) {
         uint8_t b[RECORD];
         put(b,f->seed); put(b+4,seq);
         put(b+8,floor16(c.x)); put(b+12,floor16(c.z));
         // Preserve the old record byte-for-byte until a high ID is used.
         unsigned tag=c.mat<16?(0x4d2u<<21):(0xa5u<<24);
+        if (fall.count) tag=(0x1cu<<27)|((unsigned)fall.count<<17)|((unsigned)fall.gap<<22);
         put(b+16,tag|((unsigned)c.mat<<17)|((unsigned)(c.y-MIN_Y)<<8)|
                  (((unsigned)c.z&15)<<4)|((unsigned)c.x&15));
         put(b+20,crc(b,20));
         bool ok=write_record(f,seq,b,RECORD);
         if (!ok) { f->failed=true; return false; }
     }
-    index_change(f,c);
+    publish(f,c,fall);
+    f->records++;
     return true;
+}
+
+bool frontier_append(Frontier *f,Change c)
+{
+    return append_edit(f,c,(Fall){0});
 }
 
 static int ground(const Frontier *f,int x,int z)
@@ -388,13 +419,10 @@ bool frontier_load(Frontier *f,World *dst,int x,int z)
 bool frontier_edit(Frontier *f,const World *src,World *dst,int x,int z,
                    const Player *p,bool place,uint8_t mat)
 {
-    Hit h;
-    if (!pick(src,eyes(p),5.f,&h)) return false;
-    uint8_t result=mat;
-    resolve_edit(&h,place,&result);
-    int y=f->base_y+h.cell[1];
-    if (y<=MIN_Y || y>MAX_Y || !edit_layer(src,dst,p,place,mat,f->base_y==MIN_Y)) return false;
-    return frontier_append(f,(Change){x+h.cell[0],z+h.cell[2],y,result});
+    EditResult edit;
+    if (!stage_edit(src,dst,p,place,mat,f->base_y==MIN_Y,f->base_y+SY>MAX_Y,&edit)) return false;
+    Change c={x+edit.cell[0],z+edit.cell[2],f->base_y+edit.cell[1],edit.mat};
+    return append_edit(f,c,edit.fall);
 }
 
 int frontier_shift(float pos)
@@ -432,12 +460,12 @@ bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory)
     while (fread(b,1,sizeof(b),fp)==sizeof(b)) {
         Pack p={.food=b[43],.effort=b[44],.product=b[45],.ticks=b[46]};
         memcpy(p.qty,b+24,19);
-        if (b[3]==3) p.qty[TORCH_ITEM]=b[53];
-        if (memcmp(b,"SV4",3) || (b[3]<1 || b[3]>3) || get(b+4)!=seed || get(b+8)!=s->seq ||
+        if (b[3]>=3) p.qty[TORCH_ITEM]=b[53];
+        if (memcmp(b,"SV4",3) || (b[3]<1 || b[3]>4) || get(b+4)!=seed || get(b+8)!=s->seq ||
             s->seq>=SV_LIMIT || crc(b,SV_END)!=get(b+SV_END) || !pack_valid(&p) ||
             b[23]>1) { ok=false; break; }
         int slot=b[51],id=b[52];
-        unsigned amount=b[3]==3?b[54]:1;
+        unsigned amount=b[3]>=3?b[54]:1;
         if (b[3]>=2) {
             unsigned clock=b[48]+256*b[49];
             if (!b[47] || b[47]>MAX_HP || clock>=DAY_TICKS || slot>MAX_DROPS ||
@@ -450,8 +478,9 @@ bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory)
         if (b[23]) {
             Change c={(int32_t)get(b+12),(int32_t)get(b+16),
                       MIN_Y+b[20]+256*b[21],b[22]};
-            if (!valid(c) || f->count>=MAX_CHANGES) { ok=false; break; }
-            index_change(f,c);
+            Fall fall=b[3]==4?(Fall){b[55],b[56]}:(Fall){0};
+            if (!fits(f,c,fall)) { ok=false; break; }
+            publish(f,c,fall);
             if (c.mat==FURNACE) s->kiln=c;
             if (!c.mat && s->kiln.x==c.x && s->kiln.y==c.y && s->kiln.z==c.z) s->kiln.mat=0;
             if (slot) { c.mat=id; s->drops[slot-1]=c; s->amounts[slot-1]=amount; }
@@ -465,12 +494,13 @@ bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory)
     return ok;
 }
 
-static int commit_pack(Frontier *f,Survival *s,Pack p,const Change *c,int slot,int drop,int amount)
+static int commit_pack(Frontier *f,Survival *s,Pack p,const Change *c,int slot,int drop,int amount,Fall fall)
 {
     if (f->failed || s->seq>=SV_LIMIT || !pack_valid(&p) ||
-        (c && (!valid(*c) || f->count>=MAX_CHANGES))) return STORAGE;
+        (c && !fits(f,*c,fall))) return STORAGE;
     if (*f->path) {
         uint8_t b[SV_SIZE]="SV4\3";
+        if (fall.count) { b[3]=4; b[55]=fall.count; b[56]=fall.gap; }
         b[47]=s->life.hp;
         b[48]=s->life.clock;
         b[49]=s->life.clock>>8;
@@ -495,7 +525,7 @@ static int commit_pack(Frontier *f,Survival *s,Pack p,const Change *c,int slot,i
         }
     }
     if (c) {
-        index_change(f,*c);
+        publish(f,*c,fall);
         if (c->mat==FURNACE) s->kiln=*c;
         if (!c->mat && s->kiln.x==c->x && s->kiln.y==c->y && s->kiln.z==c->z) s->kiln.mat=0;
     }
@@ -517,9 +547,9 @@ int survival_action(Frontier *f,Survival *s,Menu m)
         int id=s->drops[m.row].mat;
         if (next.qty[id]+s->amounts[m.row]>items[id].limit) return FULL;
         next.qty[id]+=s->amounts[m.row];
-        return commit_pack(f,s,next,NULL,m.row,0,0);
+        return commit_pack(f,s,next,NULL,m.row,0,0,(Fall){0});
     }
-    if (m.tab==CHECKPOINT) return commit_pack(f,s,next,NULL,-1,0,0);
+    if (m.tab==CHECKPOINT) return commit_pack(f,s,next,NULL,-1,0,0,(Fall){0});
     int rc=pack_action(&next,m);
     if (rc) return rc;
     unsigned before=s->life.hp;
@@ -527,7 +557,7 @@ int survival_action(Frontier *f,Survival *s,Menu m)
         int hp=before+(menu_item(m)==MEAL?6:2);
         s->life.hp=hp>MAX_HP?MAX_HP:hp;
     }
-    rc=commit_pack(f,s,next,NULL,-1,0,0);
+    rc=commit_pack(f,s,next,NULL,-1,0,0,(Fall){0});
     if (rc) s->life.hp=before;
     return rc;
 }
@@ -549,12 +579,10 @@ int survival_edit(Frontier *f,Survival *s,const World *src,World *dst,
         int rc=pack_edit(&next,place?mat:h.material,place);
         if (rc) return rc;
     }
-    uint8_t result=mat;
-    resolve_edit(&h,place,&result);
-    int y=f->base_y+h.cell[1];
-    if (y<=MIN_Y || y>MAX_Y || !edit_layer(src,dst,p,place,mat,f->base_y==MIN_Y))
+    EditResult edit;
+    if (!stage_edit(src,dst,p,place,mat,f->base_y==MIN_Y,f->base_y+SY>MAX_Y,&edit))
         return OCCUPIED;
-    Change c={ox+h.cell[0],oz+h.cell[2],y,result};
+    Change c={ox+edit.cell[0],oz+edit.cell[2],f->base_y+edit.cell[1],edit.mat};
     if (!place && h.material!=FURNACE && !nearby(&(Change){c.x,c.z,c.y,1},p,ox,f->base_y,oz,2.25f)) {
         for (int i=1;i<ITEM_COUNT;i++) if (next.qty[i]>s->pack.qty[i]) drop=i;
         if (!drop) return UNUSABLE;
@@ -563,7 +591,7 @@ int survival_edit(Frontier *f,Survival *s,const World *src,World *dst,
         amount=next.qty[drop]-s->pack.qty[drop];
         next.qty[drop]-=amount;
     }
-    return commit_pack(f,s,next,&c,slot,drop,amount);
+    return commit_pack(f,s,next,&c,slot,drop,amount,edit.fall);
 }
 
 // A separate, optional per-card layout. Never parse it as a world journal.
@@ -595,5 +623,31 @@ bool build_save(const BuildBar *bar,const char *path)
     FILE *fp=fopen(path,"wb");
     if (!fp) return false;
     bool ok=fwrite(b,1,16,fp)==16 && !fflush(fp) && !fsync(fileno(fp));
+    return fclose(fp)==0 && ok;
+}
+
+// Independent of the seed and the survival journal. Invalid files never
+// modify the caller's settings.
+bool video_load(Video *video,const char *path)
+{
+    FILE *fp=fopen(path,"rb");
+    if (!fp) return errno==ENOENT;
+    uint8_t b[12];
+    bool ok=fread(b,1,sizeof(b),fp)==sizeof(b) && fgetc(fp)==EOF && !ferror(fp);
+    if (fclose(fp) || !ok || memcmp(b,"VID1",4) || b[7] || get(b+8)!=crc(b,8)) return false;
+    Video v={b[4],b[5],b[6]};
+    if (!video_valid(v)) return false;
+    *video=v;
+    return true;
+}
+
+bool video_save(Video v,const char *path)
+{
+    if (!video_valid(v)) return false;
+    uint8_t b[12]={'V','I','D','1',v.light,v.range,v.no_fog,0};
+    put(b+8,crc(b,8));
+    FILE *fp=fopen(path,"wb");
+    if (!fp) return false;
+    bool ok=fwrite(b,1,sizeof(b),fp)==sizeof(b) && !fflush(fp) && !fsync(fileno(fp));
     return fclose(fp)==0 && ok;
 }

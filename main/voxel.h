@@ -18,6 +18,12 @@ static inline Shape shape_of(int m)
 static inline float block_height(int m) { return shape_of(m).height/16.f; }
 static inline bool foliage(int m) { return m==PINE || m==GOLD; }
 static inline bool open_light(int m) { return !m || m==TORCH || m==WATER || foliage(m); }
+enum { LIGHT_HIGH, LIGHT_AUTO, LIGHT_FAST, LIGHT_MODES };
+typedef struct { uint8_t light,range,no_fog; } Video;
+static inline bool video_valid(Video v)
+{
+    return v.light<LIGHT_MODES && v.range<=2 && v.no_fog<=1;
+}
 enum Scene { VALLEY, FOREST, CAVERN, PLAIN, SCENES };
 typedef struct {
     uint8_t start[3], axis, du, dv, material;
@@ -35,12 +41,19 @@ typedef struct {
     uint8_t local[SZ][SX][SY],shade[MAX_QUADS];
     unsigned has_lights; // number of emitters in the active window
     bool compact;
+    Video video;
+    // Relative ends of each axis/plane/sign run. Never serialized.
+    uint16_t ends[MAX_GROUPS][3*SECTION*2];
+    bool batched;
 } World;
 typedef struct { float x,y,z,yaw,pitch; } Camera;
 typedef struct { unsigned submitted, shaded; } Stats;
 
 bool mesh_build(World *world);
-bool mesh_reference(World *world);
+void video_set(Video video);
+bool video_load(Video *video,const char *path);
+bool video_save(Video video,const char *path);
+void video_screen(uint16_t *pixels,int width,Video video,int row,int message);
 bool mesh_window(World *world);
 bool mesh_update(World *world,const World *previous,const int cell[3]);
 bool world_generate(World *world, int scene);

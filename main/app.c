@@ -247,7 +247,8 @@ static void stress_route(World *w,World *stage,uint16_t *depth)
             for (int z=0;z<SZ;z++) for (int x=0;x<SX;x++)
                 w->block[z][x][14]=w->block[z][x][21]=ROCK;
             for (int z=7;z<SZ;z+=8) for (int x=7;x<SX;x+=8) w->block[z][x][15]=TORCH;
-            ESP_ERROR_CHECK((scene==12?mesh_reference(w):mesh_build(w))?ESP_OK:ESP_FAIL);
+            video_set((Video){.light=scene==12?LIGHT_HIGH:LIGHT_FAST});
+            ESP_ERROR_CHECK(mesh_build(w)?ESP_OK:ESP_FAIL);
         }
         int64_t origin=esp_timer_get_time();
         ESP_LOGI("route","scene=%u quads=%u mesh_us=%u",scene,w->count,(unsigned)(origin-begin));
@@ -290,7 +291,12 @@ static void draw(void *arg)
     ESP_ERROR_CHECK(stage ? ESP_OK : ESP_ERR_NO_MEM);
     textures_init();
     ENTER_BUS();
-    int imported=mount_card()?textures_load("/sd/TERRAIN.MCP"):0;
+    bool card=mount_card();
+    int imported=card?textures_load("/sd/TERRAIN.MCP"):0;
+    Video current={0},draft={0};
+    if (card && !video_load(&current,"/sd/VIDEO.CFG")) ESP_LOGW("video","invalid profile");
+    video_set(current);
+    int option=-1,feedback=0;
     EXIT_BUS();
     ESP_LOGI("atlas","SD tiles=%d",imported);
     unsigned scene=VALLEY,pattern=0,loaded=SCENES;
@@ -342,9 +348,9 @@ static void draw(void *arg)
             fault=job.failed || (!job.ok && (job.kind==LOAD || job.kind==SHIFT));
             if (job.survival) {
                 pack=job.pack;
-                Vitals current=state.life;
+                Vitals live_vitals=state.life;
                 state=job.state;
-                if (job.kind==SHIFT) state.life=current;
+                if (job.kind==SHIFT) state.life=live_vitals;
                 if (job.status==STORAGE) pick_after=now+5000000;
                 mining=(Mining){0};
                 status=job.status;
@@ -425,6 +431,50 @@ static void draw(void *arg)
             }
         }
 #endif
+        if (!busy && !bag && chooser<0 && !pattern && (exploring || loaded==scene) &&
+            option<0 && (pressed&MENU) && (keys&B)) {
+            option=0; feedback=0; draft=current; pressed=0;
+        }
+        if (option>=0) {
+            jump=false; debt=0; mining=(Mining){0};
+            if (pressed&(B|MENU)) option=-1;
+            else if (pressed&(UP|DOWN)) option=(option+((pressed&UP)?2:1))%3;
+            else if (pressed&(LEFT|RIGHT)) {
+                int delta=(pressed&LEFT)?2:1;
+                if (!option) draft.light=(draft.light+delta)%LIGHT_MODES;
+                else if (option==1) draft.range=(draft.range+delta)%3;
+                else draft.no_fog^=1;
+                feedback=0;
+            } else if (pressed&A) {
+                video_set(draft);
+                bool ok=true;
+                if (draft.light!=current.light) {
+                    memcpy(stage->block,w->block,sizeof(w->block));
+                    memcpy(stage->above,w->above,sizeof(w->above));
+                    ok=mesh_window(stage);
+                    if (ok) { World *tmp=w; w=stage; stage=tmp; }
+                }
+                if (!ok) { video_set(current); feedback=1; }
+                else {
+                    current=draft;
+                    w->video=current;
+                    ENTER_BUS();
+                    bool saved=card && video_save(current,"/sd/VIDEO.CFG");
+                    EXIT_BUS();
+                    if (saved) option=-1;
+                    else feedback=2;
+                }
+            }
+            pressed=0; keys=0;
+            if (option>=0) {
+                f.pattern=3;
+                video_screen(f.pixels,WIDTH,draft,option,feedback);
+                xQueueSend(ready,&f,portMAX_DELAY);
+                vTaskDelay(1);
+                continue;
+            }
+            now=previous=last_frame=esp_timer_get_time();
+        }
         if (!busy && dead) { keys=A; pressed=START; }
         if ((pressed&START) && (keys&(A|B))) {
             job=(Request){.kind=LOAD,.bar=bar,.survival=!!(keys&A),.state=state,.died=dead,.pack=pack,.dst=stage,.ox=-32,.oz=-32,.started=now};
