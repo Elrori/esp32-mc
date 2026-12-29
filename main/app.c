@@ -1,5 +1,5 @@
 #include "lcd.h"
-#include "frontier.h"
+#include "survival.h"
 #include "driver/gpio.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -138,13 +138,16 @@ static void fly(Camera *c,unsigned keys,float dt)
     c->y=clamp(c->y+dt*5.f*((!!(keys&A))-(!!(keys&B))),1,SY-1);
 }
 
-enum { LOAD, SHIFT, CHANGE };
+enum { LOAD, SHIFT, CHANGE, ACTION };
 typedef struct {
     World *src,*dst;
     Player player;
     int kind,ox,oy,oz,dx,dy,dz;
     unsigned material;
-    bool place,ok,disk,failed;
+    bool place,ok,disk,failed,survival;
+    int status;
+    Pack pack;
+    Menu menu;
     unsigned changes;
     int64_t started;
 } Request;
@@ -153,27 +156,37 @@ bool mount_card(void);
 
 static void terrain(void *arg)
 {
-    Frontier *f=heap_caps_calloc(1,sizeof(*f),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    ESP_ERROR_CHECK(f ? ESP_OK : ESP_ERR_NO_MEM);
-    bool opened=false;
+    Frontier *worlds[2]={0};
+    Survival game={0};
     Request r;
     for (;;) {
         xQueueReceive(jobs,&r,portMAX_DELAY);
-        if (!opened) {
+        Frontier *f=worlds[r.survival];
+        if (!f) {
+            f=heap_caps_malloc(sizeof(*f),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+            ESP_ERROR_CHECK(f ? ESP_OK : ESP_ERR_NO_MEM);
+            worlds[r.survival]=f;
             ENTER_BUS();
-            bool disk=mount_card();
-            if (!frontier_open(f,CONFIG_MC_SEED,disk?"/sd":NULL))
-                ESP_LOGE("save","journal invalid, read-only");
+            const char *dir=mount_card()?"/sd":NULL;
+            bool ok=r.survival?survival_open(f,&game,CONFIG_MC_SEED,dir):
+                               frontier_open(f,CONFIG_MC_SEED,dir);
+            if (!ok) ESP_LOGE("save","journal invalid, read-only");
             EXIT_BUS();
-            opened=true;
         }
         r.disk=*f->path!=0;
-        if (r.kind==CHANGE)
+        if (r.survival && r.pack.product==game.pack.product && r.pack.ticks<game.pack.ticks)
+            game.pack.ticks=r.pack.ticks;
+        if (r.survival && (r.kind==ACTION || r.kind==CHANGE)) {
+            r.status=r.kind==ACTION?survival_action(f,&game,r.menu):
+                survival_edit(f,&game,r.src,r.dst,r.ox,r.oz,&r.player,r.place,r.material);
+            r.ok=r.status==OKAY;
+        } else if (r.kind==CHANGE)
             r.ok=frontier_edit(f,r.src,r.dst,r.ox,r.oz,&r.player,r.place,r.material);
         else
             r.ok=frontier_window(f,r.dst,r.ox+r.dx,r.oy+r.dy,r.oz+r.dz);
-        r.failed=f->failed || f->count-f->legacy>=MAX_CHANGES;
-        if (r.kind!=CHANGE)
+        if (r.survival) r.pack=game.pack;
+        r.failed=f->failed || f->count-f->legacy>=MAX_CHANGES || r.status==STORAGE;
+        if (r.kind==LOAD || r.kind==SHIFT)
             ESP_LOGI("cache","base_y=%d hits=%u generated=%u bytes=%u",
                      f->base_y,f->hits,f->misses,f->used*PAGE_SIZE);
         r.changes=f->count;
@@ -214,7 +227,11 @@ static void draw(void *arg)
     bool busy=false,exploring=false,disk=false,fault=false;
     Request job={0};
     int ox=0,oy=0,oz=0;
-    bool hover=false;
+    bool hover=false,survival=false,bag=false;
+    Pack pack={0};
+    Menu menu={0};
+    int slot=0,status=0;
+    int64_t notice_end=0,cook_us=0;
     unsigned worst=0;
 #ifdef CONFIG_MC_WORLD_TEST
     bool tested=false;
@@ -240,8 +257,13 @@ static void draw(void *arg)
         if (busy && xQueueReceive(finished,&job,0)==pdTRUE) {
             busy=false;
             disk=job.disk;
-            fault=job.failed || (!job.ok && job.kind!=CHANGE);
-            if (job.ok) {
+            fault=job.failed || (!job.ok && (job.kind==LOAD || job.kind==SHIFT));
+            if (job.survival) {
+                pack=job.pack;
+                status=job.status;
+                notice_end=now+1400000;
+            }
+            if (job.ok && job.kind!=ACTION) {
                 World *tmp=w; w=stage; stage=tmp;
                 ox=job.ox+job.dx;
                 oy=job.oy+job.dy;
@@ -249,13 +271,15 @@ static void draw(void *arg)
                 if (job.kind==LOAD) {
                     exploring=true;
                     hover=false;
+                    survival=job.survival;
+                    bag=false;
                     loaded=SCENES;
                     walking=spawn_player(w,&player);
                     player.yaw=3.14159265f;
                     player.pitch=-.12f;
                     if (!walking) {
                         ESP_LOGW("terrain","no spawn, returning to demo");
-                        exploring=false;
+                        exploring=survival=false;
                     }
                     jump=false;
                     debt=0;
@@ -271,11 +295,11 @@ static void draw(void *arg)
                      job.kind,(unsigned)(now-job.started),worst);
         }
         if (busy) {
-            pressed&=A;
+            pressed=0;
         }
 #ifdef CONFIG_MC_WORLD_TEST
         ESP_ERROR_CHECK(number<1000 ? ESP_OK : ESP_ERR_TIMEOUT);
-        if (!busy && !exploring && number>5) { keys=B; pressed=START; }
+        if (!busy && !exploring && number>5) { keys=A; pressed=START; }
         if (!busy && exploring && !tested) {
             ESP_ERROR_CHECK(disk && !fault ? ESP_OK : ESP_FAIL);
             player.pitch=-1.48f;
@@ -286,22 +310,23 @@ static void draw(void *arg)
             } else {
                 Hit h;
                 ESP_ERROR_CHECK(pick(w,eyes(&player),5,&h) ? ESP_OK : ESP_FAIL);
-                ESP_LOGI("test","world replay changes=%u y=%d",job.changes,(int)player.pos[1]);
+                ESP_ERROR_CHECK(pack.qty[SAND]==1 ? ESP_OK : ESP_FAIL);
+                ESP_LOGI("test","world replay changes=%u y=%d sand=%u",job.changes,(int)player.pos[1],pack.qty[SAND]);
                 tested=true;
             }
         }
 #endif
-        if ((pressed&START) && (keys&B)) {
-            job=(Request){.kind=LOAD,.dst=stage,.ox=-32,.oz=-32,.started=now};
+        if ((pressed&START) && (keys&(A|B))) {
+            job=(Request){.kind=LOAD,.survival=!!(keys&A),.pack=pack,.dst=stage,.ox=-32,.oz=-32,.started=now};
             xQueueSend(jobs,&job,portMAX_DELAY);
             busy=true;
             worst=0;
             pressed=0;
         }
-        if (pressed&MENU) pattern=(pattern+1)%3;
+        if (!bag && (pressed&MENU)) pattern=(pattern+1)%3;
         if (pressed&START) {
             scene=exploring?VALLEY:(scene+1)%SCENES;
-            exploring=false;
+            exploring=survival=bag=false;
             automatic=true;
             walking=false;
             pattern=0;
@@ -325,7 +350,42 @@ static void draw(void *arg)
                 origin=now;
                 debt=0;
             }
-            if (exploring && (pressed&SELECT)) {
+            if (now>=notice_end) status=0;
+            if (survival && !busy && pack.ticks) {
+                cook_us+=now-last_frame;
+                int ticks=cook_us/50000;
+                cook_us%=50000;
+                pack.ticks=ticks>=pack.ticks?0:pack.ticks-ticks;
+            }
+            if (survival && ((pressed&SELECT) || (bag && (pressed&B)))) {
+                bag=!bag;
+                debt=0;
+                jump=false;
+                pressed=0;
+                last_frame=now;
+            }
+            if (bag) {
+                if (pressed&(LEFT|RIGHT)) {
+                    menu.tab=(menu.tab+((pressed&LEFT)?TABS-1:1))%TABS;
+                    menu.row=0;
+                }
+                int rows=menu_count(menu.tab);
+                if (pressed&(UP|DOWN)) menu.row=(menu.row+((pressed&UP)?rows-1:1))%rows;
+                if (pressed&A) {
+                    Menu action=menu;
+                    if (menu.tab==FIRE && pack.product) action.tab=FINISH;
+                    job=(Request){.kind=ACTION,.survival=true,.pack=pack,.menu=action,.started=now};
+                    xQueueSend(jobs,&job,portMAX_DELAY);
+                    busy=true;
+                    worst=0;
+                }
+                f.pattern=3;
+                bag_screen(f.pixels,WIDTH,&pack,menu,status);
+                xQueueSend(ready,&f,portMAX_DELAY);
+                vTaskDelay(1);
+                continue;
+            }
+            if (exploring && !survival && (pressed&SELECT)) {
                 hover=!hover;
                 player.speed[1]=0;
                 jump=false;
@@ -338,12 +398,14 @@ static void draw(void *arg)
                 float drive=!!(keys&UP)-!!(keys&DOWN);
                 float steer=!!(keys&RIGHT)-!!(keys&LEFT);
                 if (pressed&A) {
-                    if (modifier) material=material==BRICK?LOG:material==LOG?ROCK:BRICK;
+                    if (modifier && survival) slot=(slot+1)%BAR_SIZE;
+                    else if (modifier) material=material==BRICK?LOG:material==LOG?ROCK:BRICK;
                     else jump=true;
                 }
                 while (debt>=50000) {
                     Motion m={modifier?0:drive,modifier?steer:0,
                               modifier?0:steer,modifier?drive:0,jump};
+                    if (survival && !pack.food) { m.forward*=.55f; m.side*=.55f; }
                     if (exploring && hover) {
                         float lift=modifier?((keys&(UP|DOWN|LEFT|RIGHT|A))?0:-1):!!(keys&A);
                         player_hover(w,&player,m,lift);
@@ -362,7 +424,7 @@ static void draw(void *arg)
                     if (dx || dy || dz || (pressed&(L|R))) {
                         job=(Request){.kind=(dx||dy||dz)?SHIFT:CHANGE,.src=w,.dst=stage,
                             .player=player,.ox=ox,.oy=oy,.oz=oz,.dx=dx,.dy=dy,.dz=dz,.place=(pressed&R)!=0,
-                            .material=material,.started=now};
+                            .survival=survival,.pack=pack,.material=survival?hotbar[slot]:material,.started=now};
                         xQueueSend(jobs,&job,portMAX_DELAY);
                         busy=true;
                         worst=0;
@@ -389,10 +451,11 @@ static void draw(void *arg)
                     altitude(f.pixels,oy+(int)floorf(player.pos[1]),hover);
                     uint16_t state=busy?0xffe0:fault?0xf800:disk?0x07e0:0x07ff;
                     for (int y=0;y<4;y++) for (int x=0;x<4;x++)
-                        f.pixels[(VIEW_H-8+y)*WIDTH+x+12]=state;
+                        f.pixels[(survival?4+y:VIEW_H-8+y)*WIDTH+x+(survival?28:12)]=state;
                 }
                 uint16_t indicator=material==BRICK?0xe408:material==LOG?0x92a4:0xbdf7;
-                for (int y=0;y<8;y++) for (int x=0;x<8;x++)
+                if (survival) bag_hud(f.pixels,WIDTH,&pack,slot,status);
+                else for (int y=0;y<8;y++) for (int x=0;x<8;x++)
                     f.pixels[(VIEW_H-10+y)*WIDTH+x+2]=(x&&y&&x<7&&y<7)?indicator:0;
                 for (int y=-1;y<=0;y++) for (int x=-1;x<=0;x++)
                     f.pixels[(VIEW_H/2+y)*WIDTH+WIDTH/2+x]=selected?0x07e0:0xffff;

@@ -27,7 +27,7 @@ static uint16_t diagnostic(int x, int y, int w, unsigned mode, unsigned frame)
 void output_row(uint16_t *dst, const uint16_t *src, int width, int y,
                 unsigned pattern, unsigned frame)
 {
-    if (pattern) {
+    if (pattern && pattern!=3) {
         for (int x=0; x<width; ++x)
             dst[x]=__builtin_bswap16(diagnostic(x,y,width,pattern,frame));
         return;
@@ -37,6 +37,7 @@ void output_row(uint16_t *dst, const uint16_t *src, int width, int y,
         uint16_t c=__builtin_bswap16(src[i]);
         dst[i*2]=dst[i*2+1]=c;
     }
+    if (pattern==3) return;
     int dy=abs(y-120);
     if (dy<=5) {
         for (int dx=-5; dx<=5; ++dx)

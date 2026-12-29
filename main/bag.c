@@ -1,0 +1,85 @@
+#include "survival.h"
+#include <stdio.h>
+
+// Five rows of three bits per symbol, most significant row first.
+static const uint16_t font[]={
+    075557,026227,071747,071717,055711,074717,074757,071111,075757,075717,
+    025755,065656,074447,065556,074647,074644,074557,055755,072227,
+    011157,055655,044447,057755,057775,075557,075744,075573,075765,
+    074717,072222,055557,055552,055775,055255,055222,071247
+};
+static void rect(uint16_t *v,int w,int x,int y,int a,int b,uint16_t color)
+{
+    for (int j=y;j<y+b;j++) for (int i=x;i<x+a;i++) v[j*w+i]=color;
+}
+static void label(uint16_t *v,int w,int x,int y,const char *s,uint16_t color)
+{
+    for (;*s && x+3<=w;s++,x+=4) {
+        int c=*s;
+        if (c>='A' && c<='Z') c=c-'A'+10;
+        else if (c>='0' && c<='9') c-='0';
+        else continue;
+        for (int j=0;j<5;j++) for (int i=0;i<3;i++)
+            if (font[c]&(1u<<(14-j*3-i))) v[(y+j)*w+x+i]=color;
+    }
+}
+static void kiln(char *buf,size_t n,const Pack *p)
+{
+    if (!p->product) snprintf(buf,n,"%s",p->qty[KILN]?"A START":"MAKE KILN FIRST");
+    else if (p->ticks) snprintf(buf,n,"%s %u S",items[p->product].name,(p->ticks+19u)/20);
+    else snprintf(buf,n,"A CLAIM %s",items[p->product].name);
+}
+void bag_screen(uint16_t *v,int w,const Pack *p,Menu m,int status)
+{
+    static const char *const tabs[]={"BAG","MAKE","FIRE"};
+    char buf[48];
+    rect(v,w,0,0,w,120,0x1083);
+    for (int i=0;i<TABS;i++) {
+        rect(v,w,i*w/3,0,w/3-1,13,i==m.tab?0x03ee:0x2146);
+        label(v,w,i*w/3+8,4,tabs[i],0xffff);
+    }
+    int first=m.row>5?m.row-5:0;
+    for (int j=0;j<6 && j+first<menu_count(m.tab);j++) {
+        Menu line={m.tab,j+first};
+        int id=menu_item(line),y=16+j*11;
+        const Recipe *r=recipe_at(line);
+        if (line.row==m.row) rect(v,w,2,y,w-4,10,0x324b);
+        rect(v,w,5,y+2,6,6,items[id].color);
+        label(v,w,15,y+2,items[id].name,0xffff);
+        snprintf(buf,sizeof(buf),"%s%u",r?"X":"",r?r->num:p->qty[id]);
+        label(v,w,w-19,y+2,buf,0xff6b);
+    }
+    const Recipe *r=recipe_at(m);
+    int id=menu_item(m);
+    if (r) {
+        snprintf(buf,sizeof(buf),"%u %s   %u %s",r->na,items[r->a].name,
+                 r->nb,r->nb?items[r->b].name:"");
+        if (!r->nb) snprintf(buf,sizeof(buf),"%u %s",r->na,items[r->a].name);
+    } else snprintf(buf,sizeof(buf),"ENERGY %u OF 12",p->food);
+    label(v,w,5,85,buf,0xbffb);
+    const char *hint=id==FRUIT || id==MEAL?"A EAT":id>=WOOD_PICK && id<=METAL_PICK?"USES LEFT":"B CLOSE";
+    if (m.tab==MAKE) hint="A MAKE";
+    if (m.tab==FIRE) { kiln(buf,sizeof(buf),p); hint=buf; }
+    label(v,w,5,97,status?notices[status]:hint,status?0xfbc9:0x57ed);
+    label(v,w,5,110,"LEFT RIGHT TABS    B BACK",0xbdd7);
+}
+
+void bag_hud(uint16_t *v,int w,const Pack *p,int slot,int status)
+{
+    char buf[48];
+    for (int i=0;i<BAR_SIZE;i++) {
+        int x=(w-100)/2+i*20,id=hotbar[i];
+        rect(v,w,x,107,19,12,i==slot?0xffec:0x2104);
+        rect(v,w,x+1,108,17,10,0x1082);
+        rect(v,w,x+2,110,5,6,items[id].color);
+        snprintf(buf,sizeof(buf),"%u",p->qty[id]);
+        label(v,w,x+9,110,buf,0xffff);
+    }
+    rect(v,w,w-39,2,37,7,0x1082);
+    rect(v,w,w-38,3,p->food*3,5,p->food<4?0xf986:0xfde0);
+    if (status || p->product) {
+        kiln(buf,sizeof(buf),p);
+        rect(v,w,2,96,w-4,9,0x1082);
+        label(v,w,5,98,status?notices[status]:buf,0xffec);
+    }
+}

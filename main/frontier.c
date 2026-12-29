@@ -1,7 +1,7 @@
 #ifndef ESP_PLATFORM
 #define _POSIX_C_SOURCE 200809L
 #endif
-#include "frontier.h"
+#include "survival.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -22,10 +22,10 @@ static uint32_t get(const uint8_t *b)
     return n;
 }
 
-static uint32_t crc(const uint8_t *b)
+static uint32_t crc(const uint8_t *b,int bytes)
 {
     uint32_t c=~0u;
-    for (int i=0;i<20;i++) {
+    for (int i=0;i<bytes;i++) {
         c^=b[i];
         for (int j=0;j<8;j++) c=(c>>1)^((c&1)?0xedb88320u:0u);
     }
@@ -92,7 +92,7 @@ static bool replay(Frontier *f,bool legacy)
             c=(Change){x+(int)(v&15),z+(int)((v>>4)&15),
                        MIN_Y+(int)((v>>8)&511),(v>>17)&15};
         }
-        if (!ok || get(b)!=f->seed || get(b+4)!=seq || crc(b)!=get(b+20) ||
+        if (!ok || get(b)!=f->seed || get(b+4)!=seq || crc(b,20)!=get(b+20) ||
             !valid(c) || seq>=MAX_CHANGES) { ok=false; break; }
         index_change(f,c);
         seq++;
@@ -116,29 +116,35 @@ bool frontier_open(Frontier *f,uint32_t seed,const char *directory)
     return true;
 }
 
+static bool write_record(Frontier *f,unsigned seq,const uint8_t *b,size_t size)
+{
+#ifdef ESP_PLATFORM
+    extern void save_bus(bool enter);
+    save_bus(true);
+#endif
+    FILE *fp=fopen(f->path,"r+b");
+    if (!fp && !seq && errno==ENOENT) fp=fopen(f->path,"wb");
+    bool ok=fp && !fseek(fp,seq*size,SEEK_SET) &&
+        fwrite(b,1,size,fp)==size && !fflush(fp) && !fsync(fileno(fp));
+    if (fp && fclose(fp)) ok=false;
+#ifdef ESP_PLATFORM
+    save_bus(false);
+#endif
+    return ok;
+}
+
 bool frontier_append(Frontier *f,Change c)
 {
     unsigned seq=f->count-f->legacy;
     if (f->failed || !valid(c) || seq>=MAX_CHANGES) return false;
     if (*f->path) {
-#ifdef ESP_PLATFORM
-        extern void save_bus(bool enter);
-        save_bus(true);
-#endif
         uint8_t b[RECORD];
         put(b,f->seed); put(b+4,seq);
         put(b+8,floor16(c.x)); put(b+12,floor16(c.z));
         put(b+16,(0x4d2u<<21)|((unsigned)c.mat<<17)|((unsigned)(c.y-MIN_Y)<<8)|
                  (((unsigned)c.z&15)<<4)|((unsigned)c.x&15));
-        put(b+20,crc(b));
-        FILE *fp=fopen(f->path,"r+b");
-        if (!fp && !seq && errno==ENOENT) fp=fopen(f->path,"wb");
-        bool ok=fp && !fseek(fp,seq*RECORD,SEEK_SET) &&
-                fwrite(b,1,RECORD,fp)==RECORD && !fflush(fp) && !fsync(fileno(fp));
-        if (fp && fclose(fp)) ok=false;
-#ifdef ESP_PLATFORM
-        save_bus(false);
-#endif
+        put(b+20,crc(b,20));
+        bool ok=write_record(f,seq,b,RECORD);
         if (!ok) { f->failed=true; return false; }
     }
     index_change(f,c);
@@ -342,4 +348,96 @@ int frontier_vertical(int base,float feet)
     if (feet<7 && base>MIN_Y) return -SECTION;
     if (feet>=24 && base<MAX_Y+1-SY) return SECTION;
     return 0;
+}
+
+// A survival transaction always includes the post-action pack. No MC2 side write.
+enum { SV_SIZE=64, SV_END=60, SV_LIMIT=65536 };
+_Static_assert(ITEM_COUNT==19 && sizeof(Pack)==23,"version SV4 inventory layout");
+
+bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory)
+{
+    frontier_open(f,seed,NULL);
+    s->seq=0;
+    pack_start(&s->pack);
+    if (!directory) return true;
+    f->failed=true;
+    int n=snprintf(f->path,sizeof(f->path),"%s/%08x.SV4",directory,(unsigned)seed);
+    if (n<=0 || (unsigned)n>=sizeof(f->path)) return false;
+    FILE *fp=fopen(f->path,"rb");
+    if (!fp) {
+        f->failed=errno!=ENOENT;
+        return !f->failed;
+    }
+    uint8_t b[SV_SIZE];
+    bool ok=true;
+    while (fread(b,1,sizeof(b),fp)==sizeof(b)) {
+        Pack p;
+        memcpy(&p,b+24,sizeof(p));
+        if (memcmp(b,"SV4\1",4) || get(b+4)!=seed || get(b+8)!=s->seq ||
+            s->seq>=SV_LIMIT || crc(b,SV_END)!=get(b+SV_END) || !pack_valid(&p) ||
+            b[23]>1) { ok=false; break; }
+        if (b[23]) {
+            Change c={(int32_t)get(b+12),(int32_t)get(b+16),
+                      MIN_Y+b[20]+256*b[21],b[22]};
+            if (!valid(c) || f->count>=MAX_CHANGES) { ok=false; break; }
+            index_change(f,c);
+        }
+        s->pack=p;
+        s->seq++;
+    }
+    if (ferror(fp) || !feof(fp)) ok=false;
+    if (fclose(fp)) ok=false;
+    f->failed=!ok;
+    return ok;
+}
+
+static int commit_pack(Frontier *f,Survival *s,Pack p,const Change *c)
+{
+    if (f->failed || s->seq>=SV_LIMIT || !pack_valid(&p) ||
+        (c && (!valid(*c) || f->count>=MAX_CHANGES))) return STORAGE;
+    if (*f->path) {
+        uint8_t b[SV_SIZE]="SV4\1";
+        put(b+4,f->seed);
+        put(b+8,s->seq);
+        if (c) {
+            put(b+12,c->x);
+            put(b+16,c->z);
+            put(b+20,(unsigned)(c->y-MIN_Y));
+            b[22]=c->mat;
+            b[23]=1;
+        }
+        memcpy(b+24,&p,sizeof(p));
+        put(b+SV_END,crc(b,SV_END));
+        if (!write_record(f,s->seq,b,sizeof(b))) {
+            f->failed=true;
+            return STORAGE;
+        }
+    }
+    if (c) index_change(f,*c);
+    s->seq++;
+    s->pack=p;
+    return OKAY;
+}
+
+int survival_action(Frontier *f,Survival *s,Menu m)
+{
+    Pack next=s->pack;
+    int rc=pack_action(&next,m);
+    return rc?rc:commit_pack(f,s,next,NULL);
+}
+
+int survival_edit(Frontier *f,Survival *s,const World *src,World *dst,
+                  int ox,int oz,const Player *p,bool place,unsigned mat)
+{
+    Hit h;
+    if (!pick(src,eyes(p),5,&h)) return RANGE_ERR;
+    Pack next=s->pack;
+    int rc=pack_edit(&next,place?mat:h.material,place);
+    if (rc) return rc;
+    if (place) for (int i=0;i<3;i++) h.cell[i]+=h.normal[i];
+    int y=f->base_y+h.cell[1];
+    if (y<=MIN_Y || y>MAX_Y || !edit_layer(src,dst,p,place,mat,f->base_y==MIN_Y))
+        return OCCUPIED;
+    Change c={ox+h.cell[0],oz+h.cell[2],y,place?mat:AIR};
+    return commit_pack(f,s,next,&c);
 }

@@ -39,7 +39,7 @@ try:
             if 'cache: base_y=-16 ' in line: shifted=True
             if 'terrain: op=' in line and 'ok=1 disk=1 failed=0' not in line:
                 sys.exit('world I/O failed')
-            if (mode=='save' and shifted and 'stream: op=1 ' in line) or (mode=='reload' and 'world replay changes=1 y=7' in line):
+            if (mode=='save' and shifted and 'stream: op=1 ' in line) or (mode=='reload' and 'world replay changes=1 y=7 sand=1' in line):
                 samples=[1]*3
                 break
             continue
