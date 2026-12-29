@@ -1,5 +1,5 @@
 #include "lcd.h"
-#include "voxel.h"
+#include "player.h"
 #include "driver/gpio.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -121,9 +121,14 @@ static void draw(void *arg)
     World *w=heap_caps_malloc(sizeof(World),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     uint16_t *depth=heap_caps_malloc(BUFFER_BYTES,MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
     ESP_ERROR_CHECK(w && depth ? ESP_OK : ESP_ERR_NO_MEM);
+    World *stage=heap_caps_malloc(sizeof(World),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    ESP_ERROR_CHECK(stage ? ESP_OK : ESP_ERR_NO_MEM);
     textures_init();
     unsigned scene=VALLEY,pattern=0,loaded=SCENES;
-    bool automatic=true;
+    bool automatic=true,walking=false,jump=false;
+    Player player={0};
+    unsigned material=BRICK;
+    int64_t debt=0;
     Camera camera=camera_path(VALLEY,0);
     int64_t previous=esp_timer_get_time(),origin=previous;
     for (unsigned number=0;;number++) {
@@ -136,17 +141,16 @@ static void draw(void *arg)
         portEXIT_CRITICAL(&lock);
         int64_t now=esp_timer_get_time();
         float dt=clamp((now-previous)*.000001f,0,.1f);
+        int64_t last_frame=previous;
         previous=now;
         if (pressed&MENU) pattern=(pattern+1)%3;
         if (pressed&START) {
             scene=(scene+1)%SCENES;
             automatic=true;
+            walking=false;
             pattern=0;
         }
-        if (pressed&SELECT) {
-            automatic=!automatic;
-            origin=now;
-        }
+
         f.pattern=pattern;
         f.scene=scene;
         if (!pattern) {
@@ -158,11 +162,54 @@ static void draw(void *arg)
                 loaded=scene;
                 now=origin;
             }
-            if (keys&255u) automatic=false;
-            if (automatic) camera=camera_path(scene,(now-origin)*.000001f);
-            else fly(&camera,keys,dt);
+            if (pressed&SELECT) {
+                walking=!walking && spawn_player(w,&player);
+                automatic=!walking;
+                jump=false;
+                origin=now;
+                debt=0;
+            }
+            Hit target;
+            bool selected=false;
+            if (walking) {
+                if (!(pressed&(SELECT|MENU))) debt+=now-last_frame;
+                bool modifier=keys&B;
+                float drive=!!(keys&UP)-!!(keys&DOWN);
+                float steer=!!(keys&RIGHT)-!!(keys&LEFT);
+                if (pressed&A) {
+                    if (modifier) material=material==BRICK?LOG:material==LOG?ROCK:BRICK;
+                    else jump=true;
+                }
+                while (debt>=50000) {
+                    player_step(w,&player,(Motion){modifier?0:drive,modifier?steer:0,
+                                modifier?0:steer,modifier?drive:0,jump});
+                    jump=false;
+                    debt-=50000;
+                }
+                if (pressed&(L|R)) {
+                    int64_t edit_start=esp_timer_get_time();
+                    if (edit(w,stage,&player,(pressed&R)!=0,material)) {
+                        World *tmp=w; w=stage; stage=tmp;
+                        ESP_LOGI("edit","mesh_us=%u quads=%u",
+                                 (unsigned)(esp_timer_get_time()-edit_start),w->count);
+                    }
+                }
+                camera=eyes(&player);
+                selected=pick(w,camera,5.f,&target);
+            } else {
+                if (keys&255u) automatic=false;
+                if (automatic) camera=camera_path(scene,(now-origin)*.000001f);
+                else fly(&camera,keys,dt);
+            }
             int64_t t=esp_timer_get_time();
             f.stats=render(w,camera,WIDTH,f.pixels,depth);
+            if (walking) {
+                uint16_t indicator=material==BRICK?0xe408:material==LOG?0x92a4:0xbdf7;
+                for (int y=0;y<8;y++) for (int x=0;x<8;x++)
+                    f.pixels[(VIEW_H-10+y)*WIDTH+x+2]=(x&&y&&x<7&&y<7)?indicator:0;
+                for (int y=-1;y<=0;y++) for (int x=-1;x<=0;x++)
+                    f.pixels[(VIEW_H/2+y)*WIDTH+WIDTH/2+x]=selected?0x07e0:0xffff;
+            }
             f.render_us=(unsigned)(esp_timer_get_time()-t);
         }
         xQueueSend(ready,&f,portMAX_DELAY);

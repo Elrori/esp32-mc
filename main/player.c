@@ -1,0 +1,133 @@
+#include "player.h"
+#include <math.h>
+#include <string.h>
+
+#define DT .05f
+#define EPS .0001f
+static const int limits[3]={SX,SY,SZ};
+static const float lo[3]={-.30f,0,-.30f}, hi[3]={.30f,1.75f,.30f};
+
+static bool inside(const int v[3])
+{
+    for (int i=0;i<3;i++) if (v[i]<0 || v[i]>=limits[i]) return false;
+    return true;
+}
+
+static bool solid(const World *w,int x,int y,int z)
+{
+    if (x<0 || x>=SX || y<0 || y>=SY || z<0 || z>=SZ) return true;
+    int m=w->block[z][x][y];
+    return m!=AIR && m!=WATER;
+}
+
+static bool blocked(const World *w,const float pos[3])
+{
+    int a[3],b[3];
+    for (int i=0;i<3;i++) {
+        a[i]=(int)floorf(pos[i]+lo[i]+EPS);
+        b[i]=(int)floorf(pos[i]+hi[i]-EPS);
+    }
+    for (int z=a[2];z<=b[2];z++)
+    for (int x=a[0];x<=b[0];x++)
+    for (int y=a[1];y<=b[1];y++)
+        if (solid(w,x,y,z)) return true;
+    return false;
+}
+
+bool spawn_player(const World *w,Player *p)
+{
+    // Search around the central corridor, including floors below a cave roof.
+    for (int r=0;r<16;r++) {
+        int x=SX/2+(r%2?-(r+1)/2:r/2),z=SZ/2;
+        for (int y=SY-2;y>0;y--) {
+            Player q={.pos={x+.5f,y,z+.5f},.pitch=-.45f,.grounded=true};
+            if (solid(w,x,y-1,z) && w->block[z][x][y]==AIR && !blocked(w,q.pos)) {
+                *p=q;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+Camera eyes(const Player *p)
+{
+    return (Camera){p->pos[0],p->pos[1]+1.55f,p->pos[2],p->yaw,p->pitch};
+}
+
+// Substeps smaller than one cell prevent tunneling. On contact snap only
+// the leading face to the crossed plane, leaving tangential velocity intact.
+static void slide(const World *w,Player *p,int axis)
+{
+    float delta=p->speed[axis]*DT;
+    int count=1+(int)(fabsf(delta)*4);
+    for (int i=0;i<count;i++) {
+        float old=p->pos[axis];
+        p->pos[axis]+=delta/count;
+        if (!blocked(w,p->pos)) continue;
+        if (delta>0) p->pos[axis]=ceilf(old+hi[axis]-EPS)-hi[axis];
+        else if (delta<0) p->pos[axis]=floorf(old+lo[axis]+EPS)-lo[axis];
+        if (axis==1 && delta<0) p->grounded=true;
+        p->speed[axis]=0;
+        return;
+    }
+}
+
+void player_step(const World *w,Player *p,Motion m)
+{
+    p->yaw=remainderf(p->yaw+m.turn*DT*2.1f,6.2831853f);
+    p->pitch=fmaxf(-1.48f,fminf(1.48f,p->pitch+m.tilt*DT*1.6f));
+    float v=4.f/fmaxf(1.f,sqrtf(m.forward*m.forward+m.side*m.side));
+    float s=sinf(p->yaw),c=cosf(p->yaw),acc=p->grounded?.55f:.13f;
+    p->speed[0]+=acc*(v*(m.forward*s+m.side*c)-p->speed[0]);
+    p->speed[2]+=acc*(v*(m.forward*c-m.side*s)-p->speed[2]);
+    if (p->grounded && m.jump) p->speed[1]=8.f;
+    p->speed[1]=fmaxf(-25.f,p->speed[1]-21.f*DT);
+    p->grounded=false;
+    slide(w,p,1);
+    slide(w,p,0);
+    slide(w,p,2);
+}
+
+bool pick(const World *w,Camera c,float reach,Hit *h)
+{
+    float origin[]={c.x,c.y,c.z};
+    float dir[]={sinf(c.yaw)*cosf(c.pitch),sinf(c.pitch),cosf(c.yaw)*cosf(c.pitch)};
+    int step[3];
+    float next[3],stride[3];
+    *h=(Hit){0};
+    for (int i=0;i<3;i++) {
+        h->cell[i]=(int)floorf(origin[i]);
+        step[i]=dir[i]<0?-1:1;
+        stride[i]=fabsf(dir[i])<1e-6f?INFINITY:fabsf(1.f/dir[i]);
+        float gap=(h->cell[i]+(step[i]>0)-origin[i])*step[i];
+        next[i]=isinf(stride[i])?INFINITY:gap*stride[i];
+    }
+    while (inside(h->cell) && h->distance<=reach) {
+        int m=w->block[h->cell[2]][h->cell[0]][h->cell[1]];
+        if (m!=AIR && m!=WATER) { h->material=m; return true; }
+        int axis=next[1]<next[0]?1:0;
+        if (next[2]<next[axis]) axis=2;
+        h->distance=next[axis];
+        for (int i=0;i<3;i++) h->normal[i]=0;
+        h->normal[axis]=-step[axis];
+        h->cell[axis]+=step[axis];
+        next[axis]+=stride[axis];
+    }
+    return false;
+}
+
+bool edit(const World *src,World *stage,const Player *p,bool place,uint8_t mat)
+{
+    Hit h;
+    if (src==stage || !pick(src,eyes(p),5.f,&h)) return false;
+    if (place) {
+        if (!mat || mat>=MAT_COUNT || mat==WATER) return false;
+        for (int i=0;i<3;i++) h.cell[i]+=h.normal[i];
+        if (!inside(h.cell) || src->block[h.cell[2]][h.cell[0]][h.cell[1]]!=AIR) return false;
+    }
+    if (!h.cell[1]) return false;
+    memcpy(stage->block,src->block,sizeof(stage->block));
+    stage->block[h.cell[2]][h.cell[0]][h.cell[1]]=place?mat:AIR;
+    return !blocked(stage,p->pos) && mesh_update(stage,src,h.cell);
+}

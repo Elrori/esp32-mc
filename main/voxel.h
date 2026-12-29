@@ -22,6 +22,7 @@ typedef struct { float x,y,z,yaw,pitch; } Camera;
 typedef struct { unsigned submitted, shaded; } Stats;
 
 bool mesh_build(World *world);
+bool mesh_update(World *world,const World *previous,const int cell[3]);
 bool world_generate(World *world, int scene);
 Camera camera_path(int scene, float seconds);
 void textures_init(void);

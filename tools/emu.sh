@@ -29,7 +29,7 @@ samples=[]
 try:
     for line in p.stdout:
         print(line.rstrip(),flush=True)
-        if re.search('panic.ed|Guru Meditation|abort\\(\\) was called|assert failed',line):
+        if re.search(r'panic.ed|Guru Meditation|abort\(\) was called|assert failed',line):
             sys.exit('guest panic')
         m=re.search(r'pattern=0 n=(\d+) dma_fps=([\d.]+).*quads=(\d+) shaded=(\d+)',line)
         if m and all(float(v)>0 for v in m.groups()):

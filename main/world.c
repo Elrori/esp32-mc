@@ -84,6 +84,24 @@ bool world_generate(World *w,int scene)
 // interior chunk boundary never generates two coincident faces.
 bool mesh_build(World *w)
 {
+    return mesh_update(w,NULL,NULL);
+}
+
+// Reuse unchanged sections from the previous snapshot. A boundary edit also
+// affects the neighboring section that owns the opposite face.
+static bool dirty(const int origin[3],const int cell[3])
+{
+    int distance=0;
+    for (int i=0;i<3;i++) {
+        int u=cell[i]-origin[i];
+        if (u<0) distance-=u;
+        if (u>=SECTION) distance+=u-SECTION+1;
+    }
+    return distance<=1;
+}
+
+bool mesh_update(World *w,const World *src,const int cell[3])
+{
     _Static_assert(SX%SECTION==0 && SY%SECTION==0 && SZ%SECTION==0,"whole sections");
     const int size[]={SX,SY,SZ};
     uint8_t mask[SECTION][SECTION];
@@ -95,6 +113,23 @@ bool mesh_build(World *w)
         int origin[]={ox,oy,oz};
         Group *g=&w->group[w->groups];
         g->first=w->count;
+        if (src && !dirty(origin,cell)) {
+            for (unsigned n=0;n<src->groups;n++) {
+                const Group *old=&src->group[n];
+                if (old->center[0]!=ox+SECTION/2 || old->center[1]!=oy+SECTION/2 ||
+                    old->center[2]!=oz+SECTION/2) continue;
+                if (w->count+old->count>MAX_QUADS) return false;
+                memcpy(w->faces+w->count,src->faces+old->first,old->count*sizeof(Quad));
+                *g=*old;
+                g->first=w->count;
+                w->count+=old->count;
+                for (unsigned j=g->first;j<w->count;j++)
+                    w->exposed+=w->faces[j].du*w->faces[j].dv;
+                w->groups++;
+                break;
+            }
+            continue;
+        }
         for (int d=0;d<3;d++) {
             int a=(d+1)%3,b=(d+2)%3;
             int i=origin[a],j=origin[b];
