@@ -29,15 +29,17 @@ p=subprocess.Popen(args,
 signal.signal(signal.SIGALRM, lambda *_: p.kill())
 signal.alarm(45 if mode else 150)
 samples=[]
+shifted=False
 try:
     for line in p.stdout:
         print(line.rstrip(),flush=True)
         if re.search(r'panic.ed|Guru Meditation|abort\(\) was called|assert failed',line):
             sys.exit('guest panic')
         if mode:
+            if 'cache: base_y=-16 ' in line: shifted=True
             if 'terrain: op=' in line and 'ok=1 disk=1 failed=0' not in line:
                 sys.exit('world I/O failed')
-            if (mode=='save' and 'stream: op=1 ' in line) or (mode=='reload' and 'world replay changes=1 y=7' in line):
+            if (mode=='save' and shifted and 'stream: op=1 ' in line) or (mode=='reload' and 'world replay changes=1 y=7' in line):
                 samples=[1]*3
                 break
             continue

@@ -3,12 +3,12 @@
 #endif
 #include "frontier.h"
 #include <errno.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
-// Records are little endian, independent of structure padding and host ABI.
-// Replay only the longest valid prefix. A partial tail is overwritten on retry.
+_Static_assert(WORLD_HEIGHT==384 && SECTION==16 && MAT_COUNT<=16,"MC2 layout");
 enum { RECORD=24 };
 static void put(uint8_t *b,uint32_t n)
 {
@@ -32,69 +32,6 @@ static uint32_t crc(const uint8_t *b)
     return ~c;
 }
 
-static bool valid(Change c)
-{
-    return c.x>=-LIMIT && c.x<=LIMIT && c.z>=-LIMIT && c.z<=LIMIT &&
-           c.y>0 && c.y<SY && c.mat<MAT_COUNT;
-}
-
-bool frontier_open(Frontier *f,uint32_t seed,const char *directory)
-{
-    f->seed=seed;
-    f->count=0;
-    f->failed=false;
-    f->path[0]=0;
-    if (!directory) return true;
-    f->failed=true;
-    int len=snprintf(f->path,sizeof(f->path),"%s/%08x.MC1",directory,(unsigned)seed);
-    if (len<0 || (unsigned)len>=sizeof(f->path)) return false;
-    FILE *fp=fopen(f->path,"rb");
-    if (!fp) {
-        if (errno!=ENOENT) return false;
-        f->failed=false;
-        return true;
-    }
-    uint8_t b[RECORD];
-    while (fread(b,1,RECORD,fp)==RECORD) {
-        Change c={(int32_t)get(b+8),(int32_t)get(b+12),b[16],b[17]};
-        if (get(b)!=seed || get(b+4)!=f->count || b[18]!='M' || b[19]!=1 ||
-            crc(b)!=get(b+20) || !valid(c) || f->count>=MAX_CHANGES) {
-            fclose(fp);
-            return false; // Preserve corrupt or unsupported files for recovery.
-        }
-        f->log[f->count++]=c;
-    }
-    bool clean=!ferror(fp);
-    f->failed=fclose(fp)!=0 || !clean;
-    return !f->failed;
-}
-
-bool frontier_append(Frontier *f,Change c)
-{
-    if (f->failed || !valid(c) || f->count>=MAX_CHANGES) return false;
-    if (*f->path) {
-#ifdef ESP_PLATFORM
-        extern void save_bus(bool enter);
-        save_bus(true);
-#endif
-        uint8_t b[RECORD];
-        put(b,f->seed); put(b+4,f->count); put(b+8,c.x); put(b+12,c.z);
-        b[16]=c.y; b[17]=c.mat; b[18]='M'; b[19]=1;
-        put(b+20,crc(b));
-        FILE *fp=fopen(f->path,"r+b");
-        if (!fp && !f->count && errno==ENOENT) fp=fopen(f->path,"wb");
-        bool ok=fp && !fseek(fp,f->count*RECORD,SEEK_SET) &&
-                fwrite(b,1,RECORD,fp)==RECORD && !fflush(fp) && !fsync(fileno(fp));
-        if (fp && fclose(fp)) ok=false;
-#ifdef ESP_PLATFORM
-        save_bus(false);
-#endif
-        if (!ok) { f->failed=true; return false; }
-    }
-    f->log[f->count++]=c;
-    return true;
-}
-
 static uint32_t hash(int x,int z,uint32_t seed)
 {
     uint32_t n=(uint32_t)x*0x7feb352du+(uint32_t)z*0x846ca68bu+seed;
@@ -113,56 +50,296 @@ static int noise(int x,int z,int scale,uint32_t seed)
     return h/(scale*scale);
 }
 
-static int ground(int x,int z,uint32_t seed)
+static int floor16(int n) { return n-(int)((unsigned)n&15); }
+static unsigned bucket(int x,int y,int z)
 {
-    return 5+noise(x,z,16,seed)+noise(x,z,8,seed+17)/3;
+    return hash(floor16(x)/16,floor16(z)/16,(unsigned)floor16(y))%BUCKETS;
 }
 
-bool frontier_load(const Frontier *f,World *dst,int ox,int oz)
+static bool valid(Change c)
 {
-    if (ox < -LIMIT || oz < -LIMIT || ox>LIMIT-SX || oz>LIMIT-SZ) return false;
-    memset(dst->block,0,sizeof(dst->block));
-    for (int z=0;z<SZ;z++) for (int x=0;x<SX;x++) {
-        int h=ground(ox+x,oz+z,f->seed);
-        uint8_t *col=dst->block[z][x];
-        memset(col,ROCK,h-2);
-        col[h-2]=EARTH;
-        col[h-1]=h<10?SAND:h>17?SNOW:GRASS;
+    return c.x>=-LIMIT && c.x<LIMIT && c.z>=-LIMIT && c.z<LIMIT &&
+           c.y>MIN_Y && c.y<=MAX_Y && c.mat<MAT_COUNT;
+}
+
+// Newest first. A zero link terminates a chain.
+static void index_change(Frontier *f,Change c)
+{
+    unsigned k=bucket(c.x,c.y,c.z),i=f->count++;
+    f->log[i]=c;
+    f->next[i]=f->heads[k];
+    f->heads[k]=i+1;
+}
+
+static bool replay(Frontier *f,bool legacy)
+{
+    FILE *fp=fopen(f->path,"rb");
+    if (!fp) return errno==ENOENT;
+    if (legacy) f->classic=true;
+    uint8_t b[RECORD];
+    unsigned seq=0;
+    bool ok=true;
+    while (fread(b,1,RECORD,fp)==RECORD) {
+        int x=(int32_t)get(b+8),z=(int32_t)get(b+12);
+        Change c={0};
+        if (legacy) {
+            c=(Change){x,z,b[16],b[17]};
+            ok=b[18]=='M' && b[19]==1 && c.y>0 && c.y<32 && c.mat<COPPER;
+        } else {
+            // Aligned X/Z origin and packed offsets: x4 z4 y9 material4.
+            unsigned v=get(b+16);
+            ok=(v>>21)==0x4d2 && x==floor16(x) && z==floor16(z);
+            c=(Change){x+(int)(v&15),z+(int)((v>>4)&15),
+                       MIN_Y+(int)((v>>8)&511),(v>>17)&15};
+        }
+        if (!ok || get(b)!=f->seed || get(b+4)!=seq || crc(b)!=get(b+20) ||
+            !valid(c) || seq>=MAX_CHANGES) { ok=false; break; }
+        index_change(f,c);
+        seq++;
     }
-    // Evaluate a canopy halo so that trunks outside the cache still cast leaves.
-    for (int z=-2;z<SZ+2;z++) for (int x=-2;x<SX+2;x++) {
-        int a=x+ox,b=z+oz;
+    ok=ok && !ferror(fp);
+    return fclose(fp)==0 && ok;
+}
+
+bool frontier_open(Frontier *f,uint32_t seed,const char *directory)
+{
+    memset(f,0,sizeof(*f));
+    f->seed=seed;
+    if (!directory) return true;
+    f->failed=true;
+    int len=snprintf(f->path,sizeof(f->path),"%s/%08x.MC1",directory,(unsigned)seed);
+    if (len<=0 || (unsigned)len>=sizeof(f->path) || !replay(f,true)) return false;
+    f->legacy=f->count;
+    f->path[len-1]='2';
+    if (!replay(f,false)) return false;
+    f->failed=false;
+    return true;
+}
+
+bool frontier_append(Frontier *f,Change c)
+{
+    unsigned seq=f->count-f->legacy;
+    if (f->failed || !valid(c) || seq>=MAX_CHANGES) return false;
+    if (*f->path) {
+#ifdef ESP_PLATFORM
+        extern void save_bus(bool enter);
+        save_bus(true);
+#endif
+        uint8_t b[RECORD];
+        put(b,f->seed); put(b+4,seq);
+        put(b+8,floor16(c.x)); put(b+12,floor16(c.z));
+        put(b+16,(0x4d2u<<21)|((unsigned)c.mat<<17)|((unsigned)(c.y-MIN_Y)<<8)|
+                 (((unsigned)c.z&15)<<4)|((unsigned)c.x&15));
+        put(b+20,crc(b));
+        FILE *fp=fopen(f->path,"r+b");
+        if (!fp && !seq && errno==ENOENT) fp=fopen(f->path,"wb");
+        bool ok=fp && !fseek(fp,seq*RECORD,SEEK_SET) &&
+                fwrite(b,1,RECORD,fp)==RECORD && !fflush(fp) && !fsync(fileno(fp));
+        if (fp && fclose(fp)) ok=false;
+#ifdef ESP_PLATFORM
+        save_bus(false);
+#endif
+        if (!ok) { f->failed=true; return false; }
+    }
+    index_change(f,c);
+    return true;
+}
+
+static int ground(const Frontier *f,int x,int z)
+{
+    int h=5+noise(x,z,16,f->seed)+noise(x,z,8,f->seed+17)/3;
+    if (f->classic) return h;
+    int radius=abs(x)>abs(z)?abs(x):abs(z);
+    // Interpolate before squaring; a quantized ridge would form vertical cliffs.
+    int u=(unsigned)x&127,v=(unsigned)z&127;
+    int a=(x-u)/128,b=(z-v)/128,ridge=0;
+    for (int i=0;i<2;i++) for (int j=0;j<2;j++)
+        ridge+=((int)(hash(a+i,b+j,f->seed+59)%13)-6)*(i?u:128-u)*(j?v:128-v);
+    ridge/=256;
+    if (radius>48 && ridge>0) {
+        int ramp=radius-48;
+        if (ramp>192) ramp=192;
+        h+=ridge*ridge*ramp/(32*64*64);
+    }
+    return h;
+}
+
+static int cell(int x,int y,int z) { return (z*16+x)*16+y; }
+
+// Generate one tile in absolute space. Negative levels contain branching
+// galleries connected by shafts. The lowest level is always solid.
+static void generate(Frontier *f,int ox,int oy,int oz)
+{
+    uint8_t *data=f->scratch;
+    memset(data,AIR,4096);
+    if (oy>=240) return;
+    for (int z=0;z<16;z++) for (int x=0;x<16;x++) {
+        int a=ox+x,b=oz+z,h=ground(f,a,b);
+        if (h<=oy) continue;
+        int band=oy<0?noise(a,b,8,f->seed+99):0;
+        int gallery=oy<0?noise(a,b,16,f->seed+111):0;
+        for (int y=0;y<16 && oy+y<h;y++) {
+            int level=oy+y;
+            int m=level==h-1?(h<10?SAND:h>17?SNOW:GRASS):level==h-2?EARTH:ROCK;
+            if (level<0 && level>MIN_Y) {
+                if ((gallery>=4 && gallery<=7 && y>=band && y<band+4) ||
+                    (band==6 && gallery==6)) continue;
+                if (hash(a,b,f->seed+(unsigned)level*137u)%128u<(level<-32?3u:1u)) m=COPPER;
+            }
+            data[cell(x,y,z)]=m;
+        }
+    }
+    if (oy<0 || oy>16) return;
+    for (int z=-2;z<18;z++) for (int x=-2;x<18;x++) {
+        int a=ox+x,b=oz+z;
         if (a%7 || b%7 || hash(a,b,f->seed)%3==0) continue;
-        int h=ground(a,b,f->seed);
+        int h=ground(f,a,b);
         if (h<10 || h>17) continue;
-        if ((unsigned)x<SX && (unsigned)z<SZ)
-            memset(dst->block[z][x]+h,LOG,4);
-        for (int i=-2;i<=2;i++) for (int j=-2;j<=2;j++) {
-            if ((unsigned)(x+i)>=SX || (unsigned)(z+j)>=SZ || i*i+j*j>5) continue;
-            for (int dy=4;dy<=6;dy++) {
-                uint8_t *m=&dst->block[z+j][x+i][h+dy];
-                if (!*m && (dy!=6 || i*i+j*j<=2)) *m=PINE;
+        for (int y=h;y<=h+6;y++) {
+            if ((unsigned)(y-oy)>=16) continue;
+            if (y<h+4) {
+                if ((unsigned)x<16 && (unsigned)z<16) data[cell(x,y-oy,z)]=LOG;
+                continue;
+            }
+            for (int i=-2;i<=2;i++) for (int j=-2;j<=2;j++) {
+                if ((unsigned)(x+i)>=16 || (unsigned)(z+j)>=16 ||
+                    i*i+j*j>(y==h+6?2:5)) continue;
+                uint8_t *m=&data[cell(x+i,y-oy,z+j)];
+                if (!*m) *m=PINE;
             }
         }
     }
-    for (unsigned i=0;i<f->count;i++) {
-        Change c=f->log[i];
-        if ((unsigned)(c.x-ox)<SX && (unsigned)(c.z-oz)<SZ)
-            dst->block[c.z-oz][c.x-ox][c.y]=c.mat;
+}
+
+// Cache immutable terrain only. Replay journal overlays after decoding so
+// edits never need to invalidate a cached copy of a section.
+static SectionEntry *oldest(Frontier *f)
+{
+    SectionEntry *p=f->cache;
+    for (int i=1;i<CACHE_SLOTS;i++)
+        if (f->cache[i].stamp<p->stamp) p=&f->cache[i];
+    return p;
+}
+
+static void release(Frontier *f,SectionEntry *e)
+{
+    for (int i=0;i<e->bits;i++) {
+        f->allocated[e->pages[i]]=0;
+        f->used--;
     }
-    return mesh_build(dst);
+    e->bits=0;
+    e->stamp=0;
+}
+
+static SectionEntry *fetch(Frontier *f,int x,int y,int z)
+{
+    for (int i=0;i<CACHE_SLOTS;i++) {
+        SectionEntry *e=&f->cache[i];
+        if (e->stamp && e->x==x && e->y==y && e->z==z) {
+            e->stamp=++f->clock;
+            f->hits++;
+            return e;
+        }
+    }
+    f->misses++;
+    generate(f,x,y,z);
+    SectionEntry *e=oldest(f);
+    release(f,e);
+    e->x=x; e->y=y; e->z=z;
+    uint8_t map[MAT_COUNT]={0};
+    unsigned n=0;
+    for (int i=0;i<4096;i++) {
+        unsigned m=f->scratch[i];
+        if (!map[m]) { e->palette[n]=m; map[m]=++n; }
+    }
+    const unsigned bits=n==1?0:n<=2?1:n<=4?2:4;
+    // A new entry isn't published until all pages are owned.
+    while (f->used+bits>PAGES) {
+        SectionEntry *p=NULL;
+        for (int i=0;i<CACHE_SLOTS;i++) {
+            SectionEntry *q=&f->cache[i];
+            if (q->bits && (!p || q->stamp<p->stamp)) p=q;
+        }
+        release(f,p);
+    }
+    e->bits=bits;
+    for (unsigned i=0,j=0;i<bits;i++) {
+        while (f->allocated[j]) j++;
+        e->pages[i]=j;
+        f->allocated[j]=1;
+        f->used++;
+        memset(f->page[j],0,PAGE_SIZE);
+    }
+    if (bits) for (int i=0;i<4096;i++) {
+        unsigned k=i*bits;
+        f->page[e->pages[k>>12]][(k>>3)&511]|=(map[f->scratch[i]]-1)<<(k&7);
+    }
+    e->stamp=++f->clock;
+    return e;
+}
+
+static void expand(Frontier *f,World *w,int x,int y,int z,int ox,int oy,int oz)
+{
+    SectionEntry *e=fetch(f,x+ox,y+oy,z+oz);
+    unsigned bits=e->bits,mask=(1u<<bits)-1;
+    for (int j=0;j<16;j++) for (int i=0;i<16;i++) {
+        uint8_t *col=w->block[z+j][x+i]+y;
+        if (!bits) memset(col,e->palette[0],16);
+        else for (int k=0;k<16;k++) {
+            unsigned p=cell(i,k,j)*bits;
+            unsigned b=f->page[e->pages[p>>12]][(p>>3)&511];
+            col[k]=e->palette[(b>>(p&7))&mask];
+        }
+    }
+    unsigned link=f->heads[bucket(x+ox,y+oy,z+oz)];
+    if (!link) return;
+    uint8_t seen[512]={0};
+    for (;link;link=f->next[link-1]) {
+        Change c=f->log[link-1];
+        int a=c.x-(x+ox),b=c.y-(y+oy),d=c.z-(z+oz);
+        if ((unsigned)a>=16 || (unsigned)b>=16 || (unsigned)d>=16) continue;
+        unsigned pos=cell(a,b,d);
+        if (seen[pos>>3]&(1u<<(pos&7))) continue;
+        seen[pos>>3]|=1u<<(pos&7);
+        w->block[z+d][x+a][y+b]=c.mat;
+    }
+}
+
+bool frontier_window(Frontier *f,World *dst,int x,int y,int z)
+{
+    if (x < -LIMIT || z < -LIMIT || x>LIMIT-SX || z>LIMIT-SZ ||
+        y<MIN_Y || y>MAX_Y+1-SY || x%16 || y%16 || z%16) return false;
+    for (int k=0;k<SZ;k+=16) for (int i=0;i<SX;i+=16) for (int j=0;j<SY;j+=16)
+        expand(f,dst,i,j,k,x,y,z);
+    if (!mesh_build(dst)) return false;
+    f->base_y=y;
+    return true;
+}
+
+bool frontier_load(Frontier *f,World *dst,int x,int z)
+{
+    return frontier_window(f,dst,x,0,z);
 }
 
 bool frontier_edit(Frontier *f,const World *src,World *dst,int x,int z,
                    const Player *p,bool place,uint8_t mat)
 {
     Hit h;
-    if (!pick(src,eyes(p),5.f,&h) || !edit(src,dst,p,place,mat)) return false;
+    if (!pick(src,eyes(p),5.f,&h)) return false;
     if (place) for (int i=0;i<3;i++) h.cell[i]+=h.normal[i];
-    return frontier_append(f,(Change){x+h.cell[0],z+h.cell[2],h.cell[1],place?mat:AIR});
+    int y=f->base_y+h.cell[1];
+    if (y<=MIN_Y || y>MAX_Y || !edit_layer(src,dst,p,place,mat,f->base_y==MIN_Y)) return false;
+    return frontier_append(f,(Change){x+h.cell[0],z+h.cell[2],y,place?mat:AIR});
 }
 
 int frontier_shift(float pos)
 {
     return pos<20?-SECTION:pos>=44?SECTION:0;
+}
+
+int frontier_vertical(int base,float feet)
+{
+    if (feet<7 && base>MIN_Y) return -SECTION;
+    if (feet>=24 && base<MAX_Y+1-SY) return SECTION;
+    return 0;
 }

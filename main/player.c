@@ -73,7 +73,7 @@ static void slide(const World *w,Player *p,int axis)
     }
 }
 
-void player_step(const World *w,Player *p,Motion m)
+static void move(const World *w,Player *p,Motion m,bool hover,float lift)
 {
     p->yaw=remainderf(p->yaw+m.turn*DT*2.1f,6.2831853f);
     p->pitch=fmaxf(-1.48f,fminf(1.48f,p->pitch+m.tilt*DT*1.6f));
@@ -83,11 +83,15 @@ void player_step(const World *w,Player *p,Motion m)
     p->speed[2]+=acc*(v*(m.forward*c-m.side*s)-p->speed[2]);
     if (p->grounded && m.jump) p->speed[1]=8.f;
     p->speed[1]=fmaxf(-25.f,p->speed[1]-21.f*DT);
+    if (hover) p->speed[1]=lift*6.f;
     p->grounded=false;
     slide(w,p,1);
     slide(w,p,0);
     slide(w,p,2);
 }
+
+void player_step(const World *w,Player *p,Motion m) { move(w,p,m,false,0); }
+void player_hover(const World *w,Player *p,Motion m,float lift) { move(w,p,m,true,lift); }
 
 bool pick(const World *w,Camera c,float reach,Hit *h)
 {
@@ -119,6 +123,11 @@ bool pick(const World *w,Camera c,float reach,Hit *h)
 
 bool edit(const World *src,World *stage,const Player *p,bool place,uint8_t mat)
 {
+    return edit_layer(src,stage,p,place,mat,true);
+}
+
+bool edit_layer(const World *src,World *stage,const Player *p,bool place,uint8_t mat,bool floor_locked)
+{
     Hit h;
     if (src==stage || !pick(src,eyes(p),5.f,&h)) return false;
     if (place) {
@@ -126,7 +135,7 @@ bool edit(const World *src,World *stage,const Player *p,bool place,uint8_t mat)
         for (int i=0;i<3;i++) h.cell[i]+=h.normal[i];
         if (!inside(h.cell) || src->block[h.cell[2]][h.cell[0]][h.cell[1]]!=AIR) return false;
     }
-    if (!h.cell[1]) return false;
+    if (floor_locked && !h.cell[1]) return false;
     memcpy(stage->block,src->block,sizeof(stage->block));
     stage->block[h.cell[2]][h.cell[0]][h.cell[1]]=place?mat:AIR;
     return !blocked(stage,p->pos) && mesh_update(stage,src,h.cell);

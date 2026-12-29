@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 enum { SX=64, SY=32, SZ=64, SECTION=16, MAX_QUADS=32768, VIEW_H=120, MAX_W=160 };
-enum Material { AIR, GRASS, EARTH, ROCK, SAND, LOG, PINE, GOLD, WATER, BRICK, SNOW, MAT_COUNT };
+enum Material { AIR, GRASS, EARTH, ROCK, SAND, LOG, PINE, GOLD, WATER, BRICK, SNOW, COPPER, MAT_COUNT };
 enum Scene { VALLEY, FOREST, CAVERN, PLAIN, SCENES };
 typedef struct {
     uint8_t start[3], axis, du, dv, material;

@@ -10,3 +10,5 @@ gcc "${flags[@]}" main/world.c main/player.c tests/player.c -lm -o out/test-play
 out/test-player
 gcc "${flags[@]}" main/world.c main/player.c main/frontier.c tests/frontier.c -lm -o out/test-frontier
 out/test-frontier
+gcc "${flags[@]}" main/world.c main/player.c main/frontier.c tests/height.c -lm -o out/test-height
+out/test-height

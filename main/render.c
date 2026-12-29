@@ -31,7 +31,7 @@ void textures_init(void)
     static const int colors[TEXTURES][3]={
         {0,0,0},{125,183,66},{146,94,57},{133,132,143},{235,201,133},
         {115,70,43},{41,133,86},{239,150,37},{40,168,205},{181,130,95},
-        {224,242,247},{146,94,57}
+        {224,242,247},{167,99,70},{146,94,57}
     };
     const int light[]={139,183,213,255};
     for (int m=0;m<TEXTURES;m++) {
@@ -44,8 +44,9 @@ void textures_init(void)
             palette[l][m][t]=rgb(c[0],c[1],c[2]);
         }
         for (int y=0;y<16;y++) for (int x=0;x<16;x++) {
-            unsigned r=(x*113u+y*151u+m*89u)*2654435761u;
+            unsigned r=(x*113u+y*151u+(m==SIDE_GRASS?11:m)*89u)*2654435761u;
             int value=2+(int)((r^(r>>9))&3);
+            if (m==COPPER) value=(r>>29)<2?7:1;
             if (m==LOG) value=(x+((r>>8)&1))%4+1;
             if (m==BRICK && (y%8==0 || (x+8*(y/8))%16==0)) value=0;
             if (m==WATER) value=((x/4+y*5)%11<2)?7:3;

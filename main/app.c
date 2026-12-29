@@ -142,7 +142,7 @@ enum { LOAD, SHIFT, CHANGE };
 typedef struct {
     World *src,*dst;
     Player player;
-    int kind,ox,oz,dx,dz;
+    int kind,ox,oy,oz,dx,dy,dz;
     unsigned material;
     bool place,ok,disk,failed;
     unsigned changes;
@@ -171,12 +171,33 @@ static void terrain(void *arg)
         if (r.kind==CHANGE)
             r.ok=frontier_edit(f,r.src,r.dst,r.ox,r.oz,&r.player,r.place,r.material);
         else
-            r.ok=frontier_load(f,r.dst,r.ox+r.dx,r.oz+r.dz);
-        r.failed=f->failed || f->count>=MAX_CHANGES;
+            r.ok=frontier_window(f,r.dst,r.ox+r.dx,r.oy+r.dy,r.oz+r.dz);
+        r.failed=f->failed || f->count-f->legacy>=MAX_CHANGES;
+        if (r.kind!=CHANGE)
+            ESP_LOGI("cache","base_y=%d hits=%u generated=%u bytes=%u",
+                     f->base_y,f->hits,f->misses,f->used*PAGE_SIZE);
         r.changes=f->count;
         ESP_LOGI("terrain","op=%d ok=%d disk=%d failed=%d changes=%u work_us=%u",
                  r.kind,r.ok,r.disk,r.failed,r.changes,(unsigned)(esp_timer_get_time()-r.started));
         xQueueSend(finished,&r,portMAX_DELAY);
+    }
+}
+
+// Draw the absolute foot coordinate, not the local cache coordinate.
+static void altitude(uint16_t *pixels,int value,bool hover)
+{
+    static const uint16_t glyph[]={
+        075557,026227,071747,071717,055711,074717,074757,071111,075757,075717,
+        000700,055222
+    };
+    int n=abs(value);
+    int symbols[]={11,value<0?10:-1,n>=100?n/100:-1,n>=10?(n/10)%10:-1,n%10};
+    for (int y=0;y<9;y++) for (int x=0;x<23;x++) {
+        int i=x-2,j=y-2;
+        unsigned c=0;
+        if (i>=0 && i<20 && i%4<3 && j>=0 && j<5 && symbols[i/4]>=0)
+            c=glyph[symbols[i/4]] & (1u<<(14-j*3-i%4));
+        pixels[(y+2)*WIDTH+x+2]=c?(hover?0x07ff:0xffff):0x1082;
     }
 }
 
@@ -192,7 +213,8 @@ static void draw(void *arg)
     bool automatic=true,walking=false,jump=false;
     bool busy=false,exploring=false,disk=false,fault=false;
     Request job={0};
-    int ox=0,oz=0;
+    int ox=0,oy=0,oz=0;
+    bool hover=false;
     unsigned worst=0;
 #ifdef CONFIG_MC_WORLD_TEST
     bool tested=false;
@@ -222,9 +244,11 @@ static void draw(void *arg)
             if (job.ok) {
                 World *tmp=w; w=stage; stage=tmp;
                 ox=job.ox+job.dx;
+                oy=job.oy+job.dy;
                 oz=job.oz+job.dz;
                 if (job.kind==LOAD) {
                     exploring=true;
+                    hover=false;
                     loaded=SCENES;
                     walking=spawn_player(w,&player);
                     player.yaw=3.14159265f;
@@ -238,6 +262,7 @@ static void draw(void *arg)
                     pattern=0;
                 } else {
                     player.pos[0]-=job.dx;
+                    player.pos[1]-=job.dy;
                     player.pos[2]-=job.dz;
                 }
             }
@@ -300,6 +325,11 @@ static void draw(void *arg)
                 origin=now;
                 debt=0;
             }
+            if (exploring && (pressed&SELECT)) {
+                hover=!hover;
+                player.speed[1]=0;
+                jump=false;
+            }
             Hit target;
             bool selected=false;
             if (walking) {
@@ -312,21 +342,26 @@ static void draw(void *arg)
                     else jump=true;
                 }
                 while (debt>=50000) {
-                    player_step(w,&player,(Motion){modifier?0:drive,modifier?steer:0,
-                                modifier?0:steer,modifier?drive:0,jump});
+                    Motion m={modifier?0:drive,modifier?steer:0,
+                              modifier?0:steer,modifier?drive:0,jump};
+                    if (exploring && hover) {
+                        float lift=modifier?((keys&(UP|DOWN|LEFT|RIGHT|A))?0:-1):!!(keys&A);
+                        player_hover(w,&player,m,lift);
+                    } else player_step(w,&player,m);
                     jump=false;
                     debt-=50000;
                 }
                 if (exploring && !busy) {
                     int dx=frontier_shift(player.pos[0]), dz=frontier_shift(player.pos[2]);
+                    int dy=frontier_vertical(oy,player.pos[1]);
 #ifdef CONFIG_MC_WORLD_TEST
-                    if (tested && job.kind==CHANGE && job.ok) { dx=SECTION; dz=0; }
+                    if (tested && job.kind==CHANGE && job.ok) { dx=0; dy=-SECTION; dz=0; }
 #endif
                     if (ox+dx < -LIMIT || ox+dx>LIMIT-SX) dx=0;
                     if (oz+dz < -LIMIT || oz+dz>LIMIT-SZ) dz=0;
-                    if (dx || dz || (pressed&(L|R))) {
-                        job=(Request){.kind=(dx||dz)?SHIFT:CHANGE,.src=w,.dst=stage,
-                            .player=player,.ox=ox,.oz=oz,.dx=dx,.dz=dz,.place=(pressed&R)!=0,
+                    if (dx || dy || dz || (pressed&(L|R))) {
+                        job=(Request){.kind=(dx||dy||dz)?SHIFT:CHANGE,.src=w,.dst=stage,
+                            .player=player,.ox=ox,.oy=oy,.oz=oz,.dx=dx,.dy=dy,.dz=dz,.place=(pressed&R)!=0,
                             .material=material,.started=now};
                         xQueueSend(jobs,&job,portMAX_DELAY);
                         busy=true;
@@ -351,6 +386,7 @@ static void draw(void *arg)
             f.stats=render(w,camera,WIDTH,f.pixels,depth);
             if (walking) {
                 if (exploring) {
+                    altitude(f.pixels,oy+(int)floorf(player.pos[1]),hover);
                     uint16_t state=busy?0xffe0:fault?0xf800:disk?0x07e0:0x07ff;
                     for (int y=0;y<4;y++) for (int x=0;x<4;x++)
                         f.pixels[(VIEW_H-8+y)*WIDTH+x+12]=state;

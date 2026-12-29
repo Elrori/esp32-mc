@@ -8,7 +8,7 @@ static World w,stage;
 
 int main(void)
 {
-    const char *file="out/000002db.MC1";
+    const char *file="out/000002db.MC2";
     remove(file);
     assert(frontier_open(&f,731,"out"));
     assert(frontier_load(&f,&w,-32,-32));
