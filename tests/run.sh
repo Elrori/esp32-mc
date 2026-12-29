@@ -9,6 +9,11 @@ out/test-renderer
 gcc "${flags[@]}" main/world.c main/player.c tests/player.c -lm -o out/test-player
 out/test-player
 gcc "${flags[@]}" main/world.c main/player.c main/frontier.c tests/frontier.c -lm -o out/test-frontier
-out/test-frontier
+# Keep save fixtures away from any real journal in the build directory.
+fixture=$(mktemp -d out/save-test.XXXXXXXX)
+trap 'rm -rf "$fixture"' EXIT
+mkdir "$fixture/out"
+root=$PWD
+(cd "$fixture" && "$root/out/test-frontier")
 gcc "${flags[@]}" main/world.c main/player.c main/frontier.c tests/height.c -lm -o out/test-height
-out/test-height
+(cd "$fixture" && "$root/out/test-height")

@@ -62,6 +62,36 @@ static void flight(void)
     assert(origin==0 && p.pos[1]==8);
 }
 
+static void shaft(void)
+{
+    World *current=&a,*next=&b;
+    assert(frontier_open(&f,731,NULL));
+    assert(frontier_load(&f,current,-32,-32));
+    Player p;
+    assert(spawn_player(current,&p));
+    p.pitch=-1.48f;
+    int origin=0;
+    for (int i=0;i<3000;i++) {
+        int dy=frontier_vertical(origin,p.pos[1]);
+        if (dy) {
+            origin+=dy;
+            assert(frontier_window(&f,current,-32,origin,-32));
+            p.pos[1]-=dy;
+        }
+        if (p.grounded) {
+            if (!frontier_edit(&f,current,next,-32,-32,&p,false,AIR)) break;
+            World *tmp=current;
+            current=next;
+            next=tmp;
+        }
+        player_step(current,&p,(Motion){0});
+    }
+    assert(p.grounded && p.pos[1]+origin==MIN_Y+1);
+    assert(frontier_window(&f,next,-32,MIN_Y,-32));
+    assert(!memcmp(current->block,next->block,sizeof(a.block)));
+    printf("Shaft reached Y=%d after %u edits\n",origin+(int)p.pos[1],f.count);
+}
+
 static void journal(void)
 {
     const char *path="out/00000001.MC2";
@@ -101,6 +131,7 @@ int main(void)
 {
     windows();
     flight();
+    shaft();
     journal();
     legacy();
 }
