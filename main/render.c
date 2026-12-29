@@ -10,6 +10,7 @@ typedef struct { float x,y,z,u,v; } Vertex;
 typedef struct { float x,z,u,v; } Edge;
 typedef struct {
     float eye[3], sy,cy,sp,cp;
+    float xc[SX+1],xs[SX+1],zc[SZ+1],zs[SZ+1],yc[SY+1],ys[SY+1];
     int width;
     uint16_t *pixels,*depth;
     Stats stats;
@@ -98,6 +99,19 @@ static void span(View *v,int y,Edge l,Edge r,int mat,int light)
     float dz=(r.z-l.z)*step,du=(r.u-l.u)*step,dv=(r.v-l.v)*step;
     float t=start+.5f-l.x;
     float z=l.z+dz*t, u=l.u+du*t, w=l.v+dv*t;
+    // Distant terrain often covers only one pixel on a row.
+    if (end==start+1) {
+        int at=y*v->width+start;
+        int depth=(int)(z*DEPTH_SCALE);
+        if (depth<=v->depth[at]) return;
+        float factor=4096.f/z;
+        int x=(int)(u*factor),b=(int)(w*factor);
+        unsigned idx=tiles[mat][((b>>4)&240)|((x>>8)&15)];
+        v->pixels[at]=palette[light][(idx&8)?GRASS:mat][idx&7];
+        v->depth[at]=depth;
+        v->stats.shaded++;
+        return;
+    }
     float scale=4096.f/z;
     int tx=(int)(u*scale),ty=(int)(w*scale);
     int row=y*v->width;
@@ -162,30 +176,32 @@ static void polygon(View *v,Vertex *p,int n,int mat,int light)
 
 static void face(View *v,const Quad *q)
 {
-    int d=q->axis, a=(d+1)%3, b=(d+2)%3;
+    int d=q->axis;
     if ((v->eye[d]-q->start[d])*q->sign<=0) return;
-    float p[3];
-    for (int i=0;i<3;i++) p[i]=q->start[i]-v->eye[i];
     Vertex raw[4],clipped[6];
-    unsigned outside=31;
+    unsigned outside=31, any=0;
+    const int x0=q->start[0], y0=q->start[1], z0=q->start[2];
     for (int i=0;i<4;i++) {
-        float u=(i==1 || i==2)?q->du:0, w=(i>=2)?q->dv:0;
-        p[a]=q->start[a]-v->eye[a]+u;
-        p[b]=q->start[b]-v->eye[b]+w;
-        float h=p[0]*v->sy+p[2]*v->cy;
-        float x=p[0]*v->cy-p[2]*v->sy, y=p[1]*v->cp-h*v->sp, z=p[1]*v->sp+h*v->cp;
+        int u=(i==1 || i==2)?q->du:0,w=i>=2?q->dv:0;
+        int a=x0+(d==1?w:d==2?u:0);
+        int b=y0+(d==0?u:d==2?w:0);
+        int c=z0+(d==0?w:d==1?u:0);
+        float h=v->xs[a]+v->zc[c];
+        float x=v->xc[a]-v->zs[c],y=v->yc[b]-h*v->sp,z=v->ys[b]+h*v->cp;
         float mx=z*(v->width*.5f/FOCUS), my=z*(VIEW_H*.5f/FOCUS);
-        outside&=(z<NEAR_PLANE)|((x < -mx)<<1)|((x>mx)<<2)|((y < -my)<<3)|((y>my)<<4);
-        raw[i]=(Vertex){x,y,z,a==1?w:u,a==1?u:w};
+        unsigned code=(z<NEAR_PLANE)|((x < -mx)<<1)|((x>mx)<<2)|((y < -my)<<3)|((y>my)<<4);
+        outside&=code;
+        any|=code;
+        raw[i]=(Vertex){x,y,z,d==0?w:u,d==0?u:w};
     }
     if (outside) return;
-    int n=clip(raw,clipped);
+    int n=(any&1)?clip(raw,clipped):4;
     if (n<3) return;
     v->stats.submitted++;
     int mat=q->material;
     if (mat==GRASS && d!=1) mat=SIDE_GRASS;
     int light=d==1?(q->sign>0?3:0):(d==0?2:1);
-    polygon(v,clipped,n,mat,light);
+    polygon(v,(any&1)?clipped:raw,n,mat,light);
 }
 
 static void sky(View *v)
@@ -213,6 +229,10 @@ Stats render(const World *world,Camera camera,int width,uint16_t *color,uint16_t
             .sy=sinf(camera.yaw),.cy=cosf(camera.yaw),.sp=sinf(camera.pitch),.cp=cosf(camera.pitch)};
     memset(depth,0,(size_t)width*VIEW_H*sizeof(*depth));
     sky(&v);
+    // Cache the six rotation products for each distinct grid coordinate.
+    for (int i=0;i<=SX;i++) { v.xc[i]=(i-camera.x)*v.cy; v.xs[i]=(i-camera.x)*v.sy; }
+    for (int i=0;i<=SZ;i++) { v.zc[i]=(i-camera.z)*v.cy; v.zs[i]=(i-camera.z)*v.sy; }
+    for (int i=0;i<=SY;i++) { v.yc[i]=(i-camera.y)*v.cp; v.ys[i]=(i-camera.y)*v.sp; }
     // A section fits inside a sphere of radius sqrt(3)*SECTION/2.
     // Reject only if completely outside a frustum plane, then sort near first.
     int order[MAX_GROUPS], count=0;

@@ -8,3 +8,5 @@ gcc "${flags[@]}" main/world.c main/render.c tests/renderer.c -lm -o out/test-re
 out/test-renderer
 gcc "${flags[@]}" main/world.c main/player.c tests/player.c -lm -o out/test-player
 out/test-player
+gcc "${flags[@]}" main/world.c main/player.c main/frontier.c tests/frontier.c -lm -o out/test-frontier
+out/test-frontier

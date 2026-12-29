@@ -29,6 +29,13 @@ menu "esp-mc"
         int "Row offset after rotation"
         range 0 80
         default 0
+    config MC_SEED
+        int "Exploration seed"
+        range 0 2147483647
+        default 731
+    config MC_WORLD_TEST
+        bool "CI exploration smoke test (writes to test card)"
+        default n
     config MC_SD_PROBE
         bool "Read a test file on SPI3 during the benchmark"
         default n

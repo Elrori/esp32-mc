@@ -1,5 +1,5 @@
 #include "lcd.h"
-#include "player.h"
+#include "frontier.h"
 #include "driver/gpio.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -116,6 +116,46 @@ static void fly(Camera *c,unsigned keys,float dt)
     c->y=clamp(c->y+dt*5.f*((!!(keys&A))-(!!(keys&B))),1,SY-1);
 }
 
+enum { LOAD, SHIFT, CHANGE };
+typedef struct {
+    World *src,*dst;
+    Player player;
+    int kind,ox,oz,dx,dz;
+    unsigned material;
+    bool place,ok,disk,failed;
+    unsigned changes;
+    int64_t started;
+} Request;
+static QueueHandle_t jobs,finished;
+bool mount_card(void);
+
+static void terrain(void *arg)
+{
+    Frontier *f=heap_caps_calloc(1,sizeof(*f),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    ESP_ERROR_CHECK(f ? ESP_OK : ESP_ERR_NO_MEM);
+    bool opened=false;
+    Request r;
+    for (;;) {
+        xQueueReceive(jobs,&r,portMAX_DELAY);
+        if (!opened) {
+            bool disk=mount_card();
+            if (!frontier_open(f,CONFIG_MC_SEED,disk?"/sd":NULL))
+                ESP_LOGE("save","journal invalid, read-only");
+            opened=true;
+        }
+        r.disk=*f->path!=0;
+        if (r.kind==CHANGE)
+            r.ok=frontier_edit(f,r.src,r.dst,r.ox,r.oz,&r.player,r.place,r.material);
+        else
+            r.ok=frontier_load(f,r.dst,r.ox+r.dx,r.oz+r.dz);
+        r.failed=f->failed || f->count>=MAX_CHANGES;
+        r.changes=f->count;
+        ESP_LOGI("terrain","op=%d ok=%d disk=%d failed=%d changes=%u work_us=%u",
+                 r.kind,r.ok,r.disk,r.failed,r.changes,(unsigned)(esp_timer_get_time()-r.started));
+        xQueueSend(finished,&r,portMAX_DELAY);
+    }
+}
+
 static void draw(void *arg)
 {
     World *w=heap_caps_malloc(sizeof(World),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
@@ -126,6 +166,13 @@ static void draw(void *arg)
     textures_init();
     unsigned scene=VALLEY,pattern=0,loaded=SCENES;
     bool automatic=true,walking=false,jump=false;
+    bool busy=false,exploring=false,disk=false,fault=false;
+    Request job={0};
+    int ox=0,oz=0;
+    unsigned worst=0;
+#ifdef CONFIG_MC_WORLD_TEST
+    bool tested=false;
+#endif
     Player player={0};
     unsigned material=BRICK;
     int64_t debt=0;
@@ -143,18 +190,74 @@ static void draw(void *arg)
         float dt=clamp((now-previous)*.000001f,0,.1f);
         int64_t last_frame=previous;
         previous=now;
+        if (busy && (unsigned)(now-last_frame)>worst) worst=(unsigned)(now-last_frame);
+        if (busy && xQueueReceive(finished,&job,0)==pdTRUE) {
+            busy=false;
+            disk=job.disk;
+            fault=job.failed || (!job.ok && job.kind!=CHANGE);
+            if (job.ok) {
+                World *tmp=w; w=stage; stage=tmp;
+                ox=job.ox+job.dx;
+                oz=job.oz+job.dz;
+                if (job.kind==LOAD) {
+                    exploring=true;
+                    loaded=SCENES;
+                    walking=spawn_player(w,&player);
+                    if (!walking) {
+                        ESP_LOGW("terrain","no spawn, returning to demo");
+                        exploring=false;
+                    }
+                    jump=false;
+                    debt=0;
+                    pattern=0;
+                } else {
+                    player.pos[0]-=job.dx;
+                    player.pos[2]-=job.dz;
+                }
+            }
+            if (job.kind!=SHIFT) last_frame=now;
+            ESP_LOGI("stream","op=%d total_us=%u max_frame_us=%u",
+                     job.kind,(unsigned)(now-job.started),worst);
+        }
+        if (busy) {
+            pressed&=A;
+        }
+#ifdef CONFIG_MC_WORLD_TEST
+        if (!busy && !exploring && number>5) { keys=B; pressed=START; }
+        if (!busy && exploring && !tested) {
+            ESP_ERROR_CHECK(disk && !fault ? ESP_OK : ESP_FAIL);
+            player.pitch=-1.48f;
+            if (!job.changes) {
+                pressed=L;
+                tested=true;
+            } else {
+                Hit h;
+                ESP_ERROR_CHECK(pick(w,eyes(&player),5,&h) ? ESP_OK : ESP_FAIL);
+                ESP_LOGI("test","world replay changes=%u",job.changes);
+                tested=true;
+            }
+        }
+#endif
+        if ((pressed&START) && (keys&B)) {
+            job=(Request){.kind=LOAD,.dst=stage,.ox=-32,.oz=-32,.started=now};
+            xQueueSend(jobs,&job,portMAX_DELAY);
+            busy=true;
+            worst=0;
+            pressed=0;
+        }
         if (pressed&MENU) pattern=(pattern+1)%3;
         if (pressed&START) {
-            scene=(scene+1)%SCENES;
+            scene=exploring?VALLEY:(scene+1)%SCENES;
+            exploring=false;
             automatic=true;
             walking=false;
             pattern=0;
         }
 
         f.pattern=pattern;
-        f.scene=scene;
+        f.scene=exploring?SCENES:scene;
         if (!pattern) {
-            if (loaded!=scene) {
+            if (!exploring && loaded!=scene) {
                 ESP_ERROR_CHECK(world_generate(w,scene)?ESP_OK:ESP_ERR_NO_MEM);
                 origin=esp_timer_get_time();
                 ESP_LOGI("world","scene=%u mesh_us=%u exposed=%u quads=%u sections=%u",
@@ -162,7 +265,7 @@ static void draw(void *arg)
                 loaded=scene;
                 now=origin;
             }
-            if (pressed&SELECT) {
+            if (!exploring && (pressed&SELECT)) {
                 walking=!walking && spawn_player(w,&player);
                 automatic=!walking;
                 jump=false;
@@ -172,7 +275,7 @@ static void draw(void *arg)
             Hit target;
             bool selected=false;
             if (walking) {
-                if (!(pressed&(SELECT|MENU))) debt+=now-last_frame;
+                if (!(pressed&(SELECT|MENU)) && !(busy && job.kind!=SHIFT)) debt+=now-last_frame;
                 bool modifier=keys&B;
                 float drive=!!(keys&UP)-!!(keys&DOWN);
                 float steer=!!(keys&RIGHT)-!!(keys&LEFT);
@@ -186,7 +289,22 @@ static void draw(void *arg)
                     jump=false;
                     debt-=50000;
                 }
-                if (pressed&(L|R)) {
+                if (exploring && !busy) {
+                    int dx=frontier_shift(player.pos[0]), dz=frontier_shift(player.pos[2]);
+#ifdef CONFIG_MC_WORLD_TEST
+                    if (tested && job.kind==CHANGE && job.ok) { dx=SECTION; dz=0; }
+#endif
+                    if (ox+dx < -LIMIT || ox+dx>LIMIT-SX) dx=0;
+                    if (oz+dz < -LIMIT || oz+dz>LIMIT-SZ) dz=0;
+                    if (dx || dz || (pressed&(L|R))) {
+                        job=(Request){.kind=(dx||dz)?SHIFT:CHANGE,.src=w,.dst=stage,
+                            .player=player,.ox=ox,.oz=oz,.dx=dx,.dz=dz,.place=(pressed&R)!=0,
+                            .material=material,.started=now};
+                        xQueueSend(jobs,&job,portMAX_DELAY);
+                        busy=true;
+                        worst=0;
+                    }
+                } else if (!exploring && !busy && (pressed&(L|R))) {
                     int64_t edit_start=esp_timer_get_time();
                     if (edit(w,stage,&player,(pressed&R)!=0,material)) {
                         World *tmp=w; w=stage; stage=tmp;
@@ -204,6 +322,11 @@ static void draw(void *arg)
             int64_t t=esp_timer_get_time();
             f.stats=render(w,camera,WIDTH,f.pixels,depth);
             if (walking) {
+                if (exploring) {
+                    uint16_t state=busy?0xffe0:fault?0xf800:disk?0x07e0:0x07ff;
+                    for (int y=0;y<4;y++) for (int x=0;x<4;x++)
+                        f.pixels[(VIEW_H-8+y)*WIDTH+x+12]=state;
+                }
                 uint16_t indicator=material==BRICK?0xe408:material==LOG?0x92a4:0xbdf7;
                 for (int y=0;y<8;y++) for (int x=0;x<8;x++)
                     f.pixels[(VIEW_H-10+y)*WIDTH+x+2]=(x&&y&&x<7&&y<7)?indicator:0;
@@ -238,10 +361,15 @@ void app_main(void)
         ESP_ERROR_CHECK(color ? ESP_OK : ESP_ERR_NO_MEM);
         xQueueSend(available,&color,portMAX_DELAY);
     }
+    jobs=xQueueCreate(1,sizeof(Request));
+    finished=xQueueCreate(1,sizeof(Request));
+    ESP_ERROR_CHECK(jobs && finished ? ESP_OK : ESP_ERR_NO_MEM);
+#ifdef CONFIG_MC_SD_PROBE
+    if (mount_card()) launch(sd_probe,"sd",5120,2,0,NULL);
+#endif
+    launch(terrain,"terrain",8192,2,0,NULL);
     launch(display,"lcd",6144,5,0,NULL);
     launch(draw,"voxel",12288,4,1,&renderer);
     launch(buttons,"keys",3072,6,0,NULL);
-#ifdef CONFIG_MC_SD_PROBE
-    launch(sd_probe,"sd",5120,2,0,NULL);
-#endif
+
 }

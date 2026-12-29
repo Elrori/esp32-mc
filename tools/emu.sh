@@ -19,9 +19,12 @@ if ! command -v esp-emu >/dev/null; then
 fi
 esp-emu --version
 # Stop after three full statistics windows, with a wall-clock fallback.
-python3 - "$image" <<'PY'
+python3 - "$image" "${2:-}" <<'PY'
 import subprocess,sys,re,signal
-p=subprocess.Popen(['esp-emu','--chip','esp32s3','--psram-size','8M','--firmware',sys.argv[1]],
+mode=sys.argv[2]
+args=['esp-emu','--chip','esp32s3','--psram-size','8M','--firmware',sys.argv[1]]
+if mode: args+=['--sd','card.img,cs=15']
+p=subprocess.Popen(args,
                    stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace')
 signal.signal(signal.SIGALRM, lambda *_: p.kill())
 signal.alarm(150)
@@ -31,6 +34,11 @@ try:
         print(line.rstrip(),flush=True)
         if re.search(r'panic.ed|Guru Meditation|abort\(\) was called|assert failed',line):
             sys.exit('guest panic')
+        if mode:
+            if (mode=='save' and 'stream: op=1 ' in line) or (mode=='reload' and 'world replay changes=1' in line):
+                samples=[1]*3
+                break
+            continue
         m=re.search(r'pattern=0 n=(\d+) dma_fps=([\d.]+).*quads=(\d+) shaded=(\d+)',line)
         if m and all(float(v)>0 for v in m.groups()):
             samples.append(float(m[2]))
@@ -39,5 +47,6 @@ finally:
     p.kill()
     p.wait()
 if len(samples)!=3: sys.exit('incomplete emulator benchmark')
+if mode: sys.exit(0)
 print('Guest DMA FPS (not hardware):',samples)
 PY
