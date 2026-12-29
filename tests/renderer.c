@@ -50,7 +50,7 @@ static void depth_test(void)
 static void image(int scene,int width)
 {
     char path[64];
-    snprintf(path,sizeof(path),"out/scene-%d-%d.ppm",scene,width*2);
+    snprintf(path,sizeof(path),scene>=10?"out/range-%d-%d.ppm":"out/scene-%d-%d.ppm",scene,width*2);
     FILE *f=fopen(path,"wb");
     assert(f);
     fprintf(f,"P6\n%d %d\n255\n",width*2,VIEW_H*2);
@@ -63,6 +63,27 @@ static void image(int scene,int width)
     fclose(f);
 }
 
+// Same path and mesh for all three cutoffs. Compare workload, not host FPS.
+static void distances(int scene)
+{
+    unsigned previous=~0u;
+    for (int range=0;range<3;range++) {
+        w.video.range=range;
+        unsigned total=0,peak=0;
+        for (int frame=0;frame<160;frame++) {
+            Camera c=camera_path(scene,frame*.25f);
+            Stats stats=render(&w,c,160,rgb,depth);
+            if (scene==FOREST && frame==0) image(10+range,160);
+            total+=stats.submitted;
+            if (stats.submitted>peak) peak=stats.submitted;
+        }
+        assert(total && total<=previous);
+        previous=total;
+        printf("scene=%d range=%d avg=%.1f peak=%u\n",scene,range,total/160.,peak);
+    }
+    w.video.range=0;
+}
+
 int main(void)
 {
     textures_init();
@@ -70,6 +91,7 @@ int main(void)
     depth_test();
     for (int s=0;s<SCENES;s++) {
         assert(world_generate(&w,s));
+        if (s!=PLAIN) distances(s);
         unsigned area=0;
         for (unsigned i=0;i<w.count;i++) area+=w.faces[i].du*w.faces[i].dv;
         assert(area==w.exposed);
