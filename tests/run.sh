@@ -33,3 +33,6 @@ gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c mai
 (cd "$fixture" && "$root/out/test-slab")
 gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c main/render.c main/bag.c tests/next.c -lm -o out/test-next
 (cd "$fixture" && "$root/out/test-next")
+python3 -B tests/compact.py "$fixture"
+gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c tests/export.c -lm -o out/test-export
+(cd "$fixture" && "$root/out/test-export")

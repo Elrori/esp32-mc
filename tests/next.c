@@ -189,6 +189,29 @@ static void check_edit(int x,int y,int z,int m)
     assert(!memcmp(stage.faces,w.faces,w.count*sizeof(Quad)));
 }
 
+static unsigned sample(void)
+{
+    static uint32_t state=35;
+    state=1664525u*state+1013904223u;
+    return state>>8;
+}
+
+static void stress_edits(void)
+{
+    static const uint8_t changes[]={AIR,ROCK,TORCH,ICE,SLAB,PINE,AIR};
+    memset(&w,0,sizeof(w));
+    for (int i=0;i<48;i++) {
+        int x=sample()%20,y=sample()%20,z=sample()%20;
+        w.block[z][x][y]=TORCH;
+    }
+    assert(mesh_build(&w));
+    for (int i=0;i<500;i++) {
+        int x=sample()%20,y=sample()%20,z=sample()%20;
+        check_edit(x,y,z,changes[sample()%sizeof(changes)]);
+    }
+    puts("500 mixed edits match full relighting and remeshing");
+}
+
 static void seams(void)
 {
     memset(&w,0,sizeof(w));
@@ -225,6 +248,7 @@ int main(void)
     effects();
     high_id();
     seams();
+    stress_edits();
     light_stress();
     for (int width=120;width<=160;width+=40) {
         render(&w,(Camera){32,16,32,0,0},width,rgb,depth);

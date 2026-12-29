@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Check an esp32-mc build journal. Optionally export a compact copy."""
+import argparse
+import os
+from pathlib import Path
+import re
+import struct
+import zlib
+
+RECORD = struct.Struct("<IIiiII")
+LIMIT = 16384
+BOUND = 1 << 30
+
+
+def decode(data, seed):
+    if len(data) % RECORD.size or len(data) > LIMIT * RECORD.size:
+        raise ValueError("partial record or excessive journal size")
+    latest = {}
+    for i, (s, seq, x, z, packed, crc) in enumerate(RECORD.iter_unpack(data)):
+        pos = i * RECORD.size
+        if s != seed or seq != i or zlib.crc32(data[pos:pos+20]) != crc:
+            raise ValueError(f"seed, sequence or CRC error at record {i}")
+        if packed >> 21 == 0x4D2:
+            block = packed >> 17 & 15
+        elif packed >> 24 == 0xA5 and (packed >> 17 & 127) == 16:
+            block = 16
+        else:
+            raise ValueError(f"unsupported material or tag at record {i}")
+        y = (packed >> 8 & 511) - 64
+        if x % 16 or z % 16 or not (-BOUND <= x < BOUND and -BOUND <= z < BOUND
+                                   and -64 < y <= 319):
+            raise ValueError(f"coordinate error at record {i}")
+        key = (x + (packed & 15), y, z + (packed >> 4 & 15))
+        # Keep explicit AIR overrides of terrain and legacy MC1 blocks.
+        latest[key] = (block, x, z, packed)
+    return latest
+
+
+def compact(source, out_dir=None):
+    if not re.fullmatch(r"[0-9a-f]{8}\.mc2", source.name, re.I):
+        raise ValueError("expected an 8-digit hexadecimal seed and .MC2")
+    seed = int(source.stem, 16)
+    with source.open("rb") as handle:
+        data = handle.read(LIMIT * RECORD.size + 1)
+    state = decode(data, seed)
+    result = bytearray()
+    for i, (_, x, z, packed) in enumerate(state.values()):
+        payload = struct.pack("<IIiiI", seed, i, x, z, packed)
+        result.extend(payload)
+        result.extend(struct.pack("<I", zlib.crc32(payload)))
+    if decode(result, seed) != state:
+        raise ValueError("export verification failed")
+    if out_dir is not None:
+        target = out_dir / source.name
+        # Never truncate the original, an older backup, or an existing link.
+        with target.open("xb") as f:
+            f.write(result)
+            f.flush()
+            os.fsync(f.fileno())
+        if target.read_bytes() != result:
+            raise ValueError("disk verification failed")
+    return len(data) // RECORD.size, len(state)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("journal", type=Path)
+    parser.add_argument("--out-dir", type=Path, help="existing directory for a new copy")
+    args = parser.parse_args()
+    try:
+        before, after = compact(args.journal, args.out_dir)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"{error}\n")
+    print("Exported" if args.out_dir else "Dry run", f"{before} -> {after} records,",
+          f"{LIMIT-after} free slots after compaction")
