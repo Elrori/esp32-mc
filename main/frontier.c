@@ -73,6 +73,10 @@ bool frontier_append(Frontier *f,Change c)
 {
     if (f->failed || !valid(c) || f->count>=MAX_CHANGES) return false;
     if (*f->path) {
+#ifdef ESP_PLATFORM
+        extern void save_bus(bool enter);
+        save_bus(true);
+#endif
         uint8_t b[RECORD];
         put(b,f->seed); put(b+4,f->count); put(b+8,c.x); put(b+12,c.z);
         b[16]=c.y; b[17]=c.mat; b[18]='M'; b[19]=1;
@@ -82,6 +86,9 @@ bool frontier_append(Frontier *f,Change c)
         bool ok=fp && !fseek(fp,f->count*RECORD,SEEK_SET) &&
                 fwrite(b,1,RECORD,fp)==RECORD && !fflush(fp) && !fsync(fileno(fp));
         if (fp && fclose(fp)) ok=false;
+#ifdef ESP_PLATFORM
+        save_bus(false);
+#endif
         if (!ok) { f->failed=true; return false; }
     }
     f->log[f->count++]=c;

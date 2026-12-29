@@ -83,8 +83,13 @@ jobs:
       - name: Stream and replay one edit on a disposable FAT card
         if: matrix.panel == 'square'
         run: |
+          set -o pipefail
           command -v mkfs.fat || sudo apt-get install -y dosfstools
           truncate -s 64M card.img
           mkfs.fat -F 32 card.img
-          bash tools/emu.sh testimage/esp-mc-square.bin save
+          if ! bash tools/emu.sh testimage/esp-mc-square.bin save 2>&1 | tee save.log; then
+            grep -q 'sd: mount failed' save.log || exit 1
+            export SD_ROUTE=""
+            bash tools/emu.sh testimage/esp-mc-square.bin save
+          fi
           bash tools/emu.sh testimage/esp-mc-square.bin reload

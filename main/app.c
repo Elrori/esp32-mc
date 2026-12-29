@@ -25,6 +25,21 @@ typedef struct {
 } Frame;
 
 static QueueHandle_t available,ready;
+#ifdef CONFIG_MC_WORLD_TEST
+// esp-emu routes both GP-SPI hosts to the virtual card while CS is low.
+#include "freertos/semphr.h"
+static SemaphoreHandle_t virtual_bus;
+#define ENTER_BUS() xSemaphoreTake(virtual_bus,portMAX_DELAY)
+#define EXIT_BUS() xSemaphoreGive(virtual_bus)
+#else
+#define ENTER_BUS() ((void)0)
+#define EXIT_BUS() ((void)0)
+#endif
+void save_bus(bool enter)
+{
+    if (enter) ENTER_BUS();
+    else EXIT_BUS();
+}
 static TaskHandle_t renderer;
 static portMUX_TYPE lock=portMUX_INITIALIZER_UNLOCKED;
 static unsigned held;
@@ -67,7 +82,9 @@ static void display(void *arg)
         Frame f;
         xQueueReceive(ready,&f,portMAX_DELAY);
         int64_t begin=esp_timer_get_time();
+        ENTER_BUS();
         lcd_present(f.pixels,f.pattern,f.number);
+        EXIT_BUS();
         int64_t now=esp_timer_get_time();
         xQueueSend(available,&f.pixels,portMAX_DELAY);
         unsigned current=f.pattern?SCENES+f.pattern:f.scene;
@@ -138,9 +155,11 @@ static void terrain(void *arg)
     for (;;) {
         xQueueReceive(jobs,&r,portMAX_DELAY);
         if (!opened) {
+            ENTER_BUS();
             bool disk=mount_card();
             if (!frontier_open(f,CONFIG_MC_SEED,disk?"/sd":NULL))
                 ESP_LOGE("save","journal invalid, read-only");
+            EXIT_BUS();
             opened=true;
         }
         r.disk=*f->path!=0;
@@ -349,6 +368,10 @@ static void launch(TaskFunction_t fn,const char *name,int stack,int priority,
 
 void app_main(void)
 {
+#ifdef CONFIG_MC_WORLD_TEST
+    virtual_bus=xSemaphoreCreateMutex();
+    ESP_ERROR_CHECK(virtual_bus ? ESP_OK : ESP_ERR_NO_MEM);
+#endif
     lcd_init();
     ESP_LOGI("bench","psram=%u view=%dx%d",(unsigned)esp_psram_get_size(),WIDTH,VIEW_H);
     lcd_present(NULL,1,0);
