@@ -2,7 +2,7 @@
 
 [![build](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml/badge.svg)](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml)
 
-面向 ESP32-S3 N16R8 掌机的开源体素探索游戏。当前是 **P0 显示测试 + P1 三维飞行演示**。开机先检查屏幕，随后自动飞越河谷。按 Start 切换地形，也可以接管相机。
+面向 ESP32-S3 N16R8 掌机的开源体素探索游戏。当前是 **P0 显示测试 + P1 三维飞行 + P2 步行与方块编辑**。开机先检查屏幕，随后自动飞越河谷。按 Select 落地开始建造，Start 切换地形。
 
 [调研备忘](docs/esp-mc-research.md) · [构建与固件下载](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml) · [上板记录表](docs/bench.md)
 
@@ -43,13 +43,26 @@
 |---|---|
 | Menu | 三维 → 静态四角及色条 → 滚动棋盘 → 三维 |
 | Start | 河谷 → 树林 → 洞穴 → 平地，回到自动飞行 |
-| Select | 暂停自动飞行或从起点重播当前路线 |
-| 上 / 下 | 水平前进 / 后退 |
+| Select | 飞行时进入步行，步行时恢复自动飞行 |
+| 上 / 下 | 前进 / 后退 |
 | 左 / 右 | 左转 / 右转 |
-| L / R | 抬头 / 低头 |
-| A / B | 上升 / 下降 |
+| L / R | 飞行抬头 / 低头，步行拆除 / 放置 |
+| A / B | 飞行上升 / 下降，步行跳跃 / 组合键 |
 
-方向键、肩键或 A/B 会接管相机。当前允许穿过方块，便于检查几何体内部。碰撞、编辑、存档、声音、USB 手柄和生存逻辑尚未接入。Menu 在这个独立测试固件中用作画面切换。
+自动飞行时方向键、肩键或 A/B 可接管相机，自由飞行可穿过地形。按 Select 在中央附近寻找安全落脚点。步行时按住 B 加上下调整俯仰，加左右平移，加 A 在砖块、木材和石头间切换。左下角色块提示当前材料。准星中心绿色表示射线命中，放置还要求目标为空且不会与玩家相交。每次按 L 或 R 只操作一次。Menu 切到屏幕测试时暂停步行。
+
+**世界仅保留在内存中。** 切换场景或重启会丢失编辑。当前为自由建造，资源无限，水面可穿过，无游泳或挖掘耗时。声音、USB 手柄、背包和生存逻辑待开发。
+
+## 模拟器
+
+Actions 的 emulator 作业使用 Linux x86_64 版 [esp-emu](https://github.com/espressif/esp-emulator) 运行同次构建的两个合并镜像。也可在本地执行下列命令。优先使用 PATH 中的 esp-emu，找不到时临时下载官方 v1.6.0 Linux x86_64 版，校验 SHA256SUMS。
+
+```sh
+bash tools/emu.sh build-square/esp-mc-square.bin
+bash tools/emu.sh build-landscape/esp-mc-landscape.bin
+```
+
+默认只测自动飞行河谷开头三个约 5 秒窗口。统计固件时钟下已完成 DMA 的整帧数，要求候选面数和着色量非零。无外接面板模型，不校验实际颜色、撕裂和按键手感。用作回归参考，上板方法见 [测试说明](docs/bench.md)。
 
 ## 构建
 
@@ -90,6 +103,7 @@ montage out/scene-*.ppm -geometry +2+2 -tile 2x4 docs/scenes.png
 
 - [世界](main/world.c) 固定 64×32×64，每个分区 16³。按材质及朝向合并矩形，跨区邻接面剔除。网格池上限 32,768 面，构建失败会明确报错。
 - [渲染](main/render.c) 分区视锥剔除、近到远排序、背面剔除、近面裁剪、扫描线、16 位倒深度、分段透视纹理。水为不透明材质，光照按面方向分档。
+- [步行](main/player.c) 20 Hz 固定步长，分轴小步移动、重力、滑墙、跳跃。眼位 DDA 最远 5 格，底层保护。提交前用备用世界重建受影响的 16³ 分区并复制未变网格，失败保持原状态。
 - [任务](main/app.c) 核 1 渲染，核 0 显示和按键。PSRAM 装世界、网格和双颜色缓冲。内部内存装深度和两块 DMA 条带。队列转移缓冲所有权。
 - [显示](main/lcd.c) 一帧设置一次窗口，按 8 行交替提交。每条 DMA 完成才能重用缓冲。全屏输出不跳行。
 - [测试](docs/bench.md) 按每次 DMA 完成计时。目标是先验证 20 FPS，再考虑提高画质或帧率。
