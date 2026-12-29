@@ -1,0 +1,4 @@
+idf_component_register(SRCS "app.c" "lcd.c" "output.c" "storage.c"
+                       INCLUDE_DIRS "."
+                       PRIV_REQUIRES esp_driver_gpio esp_driver_spi esp_driver_sdspi
+                                     esp_timer esp_psram fatfs sdmmc)

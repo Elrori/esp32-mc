@@ -1,0 +1,56 @@
+#include "sdkconfig.h"
+#ifdef CONFIG_MC_SD_PROBE
+#include "driver/sdspi_host.h"
+#include "esp_vfs_fat.h"
+#include "sdmmc_cmd.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+void sd_probe(void *arg)
+{
+    sdmmc_host_t host = SDSPI_HOST_DEFAULT();
+    host.slot = SPI3_HOST;
+    spi_bus_config_t bus = {
+        .mosi_io_num=17, .miso_io_num=16, .sclk_io_num=18,
+        .quadwp_io_num=-1, .quadhd_io_num=-1, .max_transfer_sz=4096
+    };
+    sdspi_device_config_t slot = SDSPI_DEVICE_CONFIG_DEFAULT();
+    slot.host_id = SPI3_HOST;
+    slot.gpio_cs = 15;
+    esp_vfs_fat_sdmmc_mount_config_t cfg = {.max_files=2,.format_if_mount_failed=false};
+    sdmmc_card_t *card;
+    esp_err_t err=spi_bus_initialize(SPI3_HOST,&bus,SPI_DMA_CH_AUTO);
+    if (err==ESP_OK) err=esp_vfs_fat_sdspi_mount("/sd",&host,&slot,&cfg,&card);
+    if (err!=ESP_OK) {
+        ESP_LOGW("sd","mount failed: %s",esp_err_to_name(err));
+        vTaskDelete(NULL);
+        return;
+    }
+    FILE *f=fopen("/sd/bench.bin","rb");
+    if (!f) ESP_LOGW("sd","no /sd/bench.bin, probe disabled");
+    static uint8_t data[4096];
+    unsigned n=0;
+    int worst=0;
+    while (f) {
+        int64_t start=esp_timer_get_time();
+        size_t bytes=fread(data,1,sizeof(data),f);
+        if (bytes==0) {
+            if (ferror(f) || ftell(f)<=0) break;
+            rewind(f);
+        } else {
+            int us=(int)(esp_timer_get_time()-start);
+            if (us>worst) worst=us;
+            if (++n%250==0) {
+                ESP_LOGI("sd","reads=%u worst_us=%d",n,worst);
+                worst=0;
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if (f) fclose(f);
+    esp_vfs_fat_sdcard_unmount("/sd",card);
+    vTaskDelete(NULL);
+}
+#endif

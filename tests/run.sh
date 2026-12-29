@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -eu
+mkdir -p out
+flags=(-std=c11 -Wall -Wextra -Werror -O2 -g -Imain -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie)
+gcc "${flags[@]}" main/output.c tests/output.c -o out/test-output
+out/test-output

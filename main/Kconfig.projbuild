@@ -1,0 +1,35 @@
+menu "esp-mc"
+    config MC_LANDSCAPE
+        bool "240x320 ST7789 mounted sideways (320x240)"
+        default n
+    config MC_ROTATE_OTHER
+        bool "Use the opposite landscape orientation"
+        depends on MC_LANDSCAPE
+        default n
+    config MC_BGR
+        bool "BGR panel"
+        default n
+    config MC_INVERT
+        bool "Enable display inversion"
+        default y
+    config MC_LCD_MHZ
+        int "Requested SPI clock in MHz"
+        range 10 80
+        default 40 if MC_LANDSCAPE
+        default 80
+    config MC_SPI_MODE
+        int "SPI mode (check panel datasheet)"
+        range 0 3
+        default 3
+    config MC_X_GAP
+        int "Column offset after rotation"
+        range 0 80
+        default 0
+    config MC_Y_GAP
+        int "Row offset after rotation"
+        range 0 80
+        default 0
+    config MC_SD_PROBE
+        bool "Read a test file on SPI3 during the benchmark"
+        default n
+endmenu

@@ -1,0 +1,9 @@
+/build*/
+/sdkconfig
+/sdkconfig.old
+/sdkconfig.*
+!sdkconfig.defaults
+!sdkconfig.landscape
+/managed_components/
+/out/
+__pycache__/
