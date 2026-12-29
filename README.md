@@ -2,9 +2,15 @@
 
 [![build](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml/badge.svg)](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml)
 
-面向 ESP32-S3 N16R8 掌机的开源体素探索游戏。当前为 **P4 生存首版**，延续 384 格世界高度。开机自动飞越河谷。按住 **A 再按 Start** 进入生存，按住 **B 再按 Start** 进入自由建造。两个模式各自存档。
+面向 ESP32-S3 N16R8 掌机的开源体素探索游戏。当前为 **P5 生存与 SD 材质包**，延续 384 格世界高度。开机自动飞越河谷。按住 **A 再按 Start** 进入生存，按住 **B 再按 Start** 进入自由建造。两个模式各自存档。
 
-[生存开局、配方和存档](docs/survival.md) · [可选地形图集导入](docs/atlas.md) · [调研备忘](docs/esp-mc-research.md) · [构建与固件下载](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml) · [上板记录表](docs/bench.md)
+[生存开局、配方和存档](docs/survival.md) · [SD 材质包导入](docs/atlas.md) · [调研备忘](docs/esp-mc-research.md) · [构建与固件下载](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml) · [上板记录表](docs/bench.md)
+
+## SD 材质包
+
+[下载离线转换网页](https://github.com/Elrori/esp32-mc/raw/refs/heads/main/tools/atlas.html) 到电脑，打开后选择 16 列 terrain.png，预览并导出 **TERRAIN.MCP**。把文件放在 FAT32 卡根目录，插卡开机即可。也可用 [Python 转换器](tools/atlas.py) 直接处理 ZIP。无需重刷，缺少或损坏的材质包会回退。详见[格式与操作](docs/atlas.md)。
+
+**升级前备份 SV4。** P5 能读取 P4 记录，写入新记录后旧固件不能继续写这个生存档。
 
 ## 画面
 
@@ -30,7 +36,7 @@
 | 接口 | GPIO |
 |---|---|
 | SPI2 LCD MOSI / SCLK / CS / DC / RST / BL | 11 / 12 / 10 / 9 / 13 / 14，背光低有效 |
-| SPI3 SD MISO / MOSI / SCLK / CS | 16 / 17 / 18 / 15，首次探索时挂载 |
+| SPI3 SD MISO / MOSI / SCLK / CS | 16 / 17 / 18 / 15，启动时挂载 |
 | 上 / 下 / 左 / 右 | 4 / 5 / 6 / 7 |
 | A / B / L / R | 48 / 2 / 39 / 40 |
 | Start / Select / Menu | 8 / 21 / 0 |
@@ -45,7 +51,7 @@
 | A + Start | 生存模式或回到生存出生区 |
 | B + Start | 自由建造或回到建造出生区 |
 | 生存中 Select | 背包。左右切换 BAG、MAKE、FIRE，上下选条目，A 确认，B 或 Select 关闭 |
-| 生存中 B + A | 切换五格快捷栏 |
+| 生存中 B + A | 切换六格快捷栏 |
 | Start | 探索时返回演示，演示中按河谷 → 树林 → 洞穴 → 平地，回到自动飞行 |
 | Select | 自由建造切换悬浮与步行。演示中切换飞行与步行 |
 | 上 / 下 | 前进 / 后退 |
@@ -53,13 +59,13 @@
 | L / R | 演示飞行抬头 / 低头，步行和探索悬浮拆除 / 放置 |
 | A / B | 飞行或悬浮上升 / 下降，步行跳跃 / 组合键 |
 
-自动飞行时方向键、肩键或 A/B 可接管相机，自由飞行可穿过地形。按 Select 在中央附近寻找安全落脚点。步行时按住 B 加上下调整俯仰，加左右平移，自由建造和演示中加 A 在砖块、木材和石头间切换。左下角色块提示当前材料。准星中心绿色表示射线命中，放置还要求目标为空且不会与玩家相交。每次按 L 或 R 只操作一次。Menu 切到屏幕测试时暂停步行。
+自动飞行时方向键、肩键或 A/B 可接管相机，自由飞行可穿过地形。按 Select 在中央附近寻找安全落脚点。步行时按住 B 加上下调整俯仰，加左右平移，自由建造和演示中加 A 在砖块、木材和石头间切换。左下角色块提示当前材料。准星中心绿色表示射线命中，放置还要求目标为空且不会与玩家相交。自由建造每次按 L 或 R 操作一次。生存中长按 L 连续采掘，准星下方显示进度。Menu 切到屏幕测试时暂停步行。
 
-**四个演示场景仅保留临时编辑**，切换地形会重置。自由建造资源无限。两种模式下水面均可穿过，暂无游泳和挖掘耗时。
+**四个演示场景仅保留临时编辑**，切换地形会重置。自由建造资源无限。两种模式下水面均可穿过，暂无游泳。
 
 ## 生存与存档
 
-L 采集，R 放置。起步先采两份木头，按 Select 进入 MAKE 制作木镐。工具自动选用，采石后可以制作石镐和窑炉。BAG 食用浆果恢复体力，FIRE 消耗木头烧制，完成后按 A 领取。左上角 Y 旁绿点表示使用 SD 卡，青点表示仅在本次开机保留。生存存档为独立的 **000002db.SV4**，不覆盖旧的建造世界。详见[生存指南](docs/survival.md)。
+长按 L 采集，R 放置。起步先采两份木头，按 Select 进入 MAKE 制作木镐。工具自动选用，采石后可以制作石镐和窑炉。选中第六格 KILN 后按 R 放置窑炉，对准它按 Select 打开 FIRE。BAG 食用浆果恢复体力和生命，FIRE 消耗木头烧制，完成后按 A 领取。左上角 Y 旁绿点表示使用 SD 卡，青点表示仅在本次开机保留。生存存档为独立的 **000002db.SV4**，不覆盖旧的建造世界。详见[生存指南](docs/survival.md)。
 
 ## 自由建造与存档
 

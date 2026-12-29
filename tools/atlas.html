@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>esp32-mc · SD 材质包转换</title>
+<style>
+*{box-sizing:border-box}body{max-width:900px;margin:auto;padding:5vh 20px 40px;background:#101c20;color:#eaf3ee;font:16px/1.6 system-ui,sans-serif}
+h1{font-size:clamp(24px,5vw,38px);margin:.25em 0}b,small{color:#92e4b6}p{color:#b6c9ca;margin:6px 0 18px}
+#drop{border:2px dashed #557d74;text-align:center;padding:24px 10px;border-radius:12px;background:#172a2e}
+button,input{font:inherit;border-radius:6px;border:0;padding:8px 14px}button{font-weight:bold;background:#99e4b2;color:#142e26;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}#grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(158px,1fr));gap:9px;margin:18px 0}
+label{display:grid;align-items:center;grid-template-columns:56px 1fr;gap:2px 12px;background:#203337;padding:12px;border-radius:10px}
+canvas{grid-row:span 2;image-rendering:pixelated;width:56px;background:#162328}input{width:100%;background:#101c20;color:white;padding:3px 6px}
+footer{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}#note{color:#ffdc92}
+</style>
+<header><b>esp32-mc　/　P5</b><h1>SD 材质包转换</h1>
+<p>所有处理均在本机完成。选择一张 16 列 PNG 图集，预览量化后的 16×16 材质。</p></header>
+<section id="drop"><button id="choose">选择 terrain.png</button>　或拖入 PNG 文件
+<input type="file" id="file" accept="image/png" hidden>
+<div id="note" role="status">ZIP 请先解压，取出 terrain.png</div></section>
+<p>格号从左上角 0 开始，逐行递增。留空、全透明或超出图集的格号保留内置材质。</p>
+<div id="grid"></div>
+<footer><span id="size">尚未加载</span><button id="save" disabled>导出 TERRAIN.MCP</button></footer>
+<p>关机后将文件放到 FAT32 卡根目录，再插卡启动。恢复内置材质时移走该文件即可。</p>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const names=["草顶","泥土","石头","沙子","树皮","树叶","金色叶","水","砖","雪","铜矿","窑炉","草侧面","木头端面"];
+const defaults=[0,2,1,18,20,22,null,14,7,50,null,null,3,21];
+let source,buffer,serial=0;
+const rows=names.map((name,i)=>{
+  const label=document.createElement("label"), canvas=document.createElement("canvas");
+  canvas.width=canvas.height=16;
+  const input=document.createElement("input");
+  input.type="number";input.min=0;input.max=4095;input.placeholder="内置";
+  input.value=defaults[i]??"";input.oninput=refresh;
+  label.append(canvas,document.createTextNode(name),input);$("grid").append(label);
+  return {input,canvas};
+});
+function tile(ctx,slot) {
+  const side=source.width/16;
+  ctx.imageSmoothingEnabled=false;
+  ctx.drawImage(source,slot%16*side,Math.floor(slot/16)*side,side,side,0,0,16,16);
+  const img=ctx.getImageData(0,0,16,16), a=img.data;
+  let mean=[0,0,0],n=0;
+  for(let i=0;i<a.length;i+=4) if(a[i+3]){
+    n++;for(let k=0;k<3;k++)mean[k]+=a[i+k];
+  }
+  if(!n)return null;
+  const pixels=Array.from({length:256},(_,i)=>mean.map((v,k)=>
+    Math.round((a[4*i+k]*a[4*i+3]+v/n*(255-a[4*i+3]))/255)));
+  // Split the widest RGB range into two buckets until eight colors remain.
+  const boxes=[pixels];
+  while(boxes.length<8){
+    let best=0,idx=0,axis=0;
+    boxes.forEach((box,b)=>{for(let k=0;k<3;k++){
+      const values=box.map(px=>px[k]), range=Math.max(...values)-Math.min(...values);
+      if(range>best){best=range;idx=b;axis=k}
+    }});
+    if(!best)break;
+    const box=boxes[idx].slice().sort((a,b)=>a[axis]-b[axis]);
+    const mid=(box[0][axis]+box[box.length-1][axis])/2;
+    const cut=box.findIndex(p=>p[axis]>mid);
+    boxes.splice(idx,1,box.slice(0,cut),box.slice(cut));
+  }
+  const colors=boxes.map(box=>[0,1,2].map(k=>Math.round(box.reduce((s,p)=>s+p[k],0)/box.length)));
+  const record=new Uint8Array(280);
+  record.set(colors.flat(),256);
+  pixels.forEach((p,i)=>{
+    let dist=Infinity,id=0;
+    colors.forEach((c,j)=>{
+      const d=c.reduce((s,v,k)=>s+(v-p[k])**2,0);
+      if(d<dist){dist=d;id=j}
+    });
+    record[i^240]=id;
+    a.set([...colors[id],255],4*i);
+  });
+  ctx.putImageData(img,0,0);
+  return record;
+}
+function refresh(){
+  const body=[];
+  rows.forEach(({input,canvas},i)=>{
+    const ctx=canvas.getContext("2d",{willReadFrequently:true});
+    ctx.clearRect(0,0,16,16);
+    const slot=input.valueAsNumber;
+    if(!source||!Number.isInteger(slot)||slot<0||slot>=source.height*256/source.width)return;
+    const data=tile(ctx,slot);
+    if(data)body.push(i+1,...data);
+  });
+  const count=body.length/281;
+  $("save").disabled=!count;
+  buffer=new Uint8Array(12+body.length);
+  buffer.set([69,77,84,88,1,0,count,0,...body]);
+  let crc=-1;
+  for(const b of buffer.subarray(0,-4)){
+    crc^=b;
+    for(let j=0;j<8;j++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);
+  }
+  new DataView(buffer.buffer).setUint32(buffer.length-4,~crc,true);
+  $("size").textContent=count?count+" 个图块 · "+buffer.length+" 字节":"没有可用图块";
+}
+async function load(file){
+  if(!file)return;
+  const current=++serial;
+  source?.close();source=null;refresh();
+  try{
+    const header=new DataView(await file.slice(0,24).arrayBuffer());
+    if(header.byteLength<24||header.getUint32(0)!==0x89504e47||header.getUint32(4)!==0x0d0a1a0a)
+      throw Error("请选择 PNG 图片");
+    const w=header.getUint32(16),h=header.getUint32(20);
+    if(!w||!h||w%16||w>4096||h%(w/16)||h>w*16||w*h>16777216)
+      throw Error("需要 16 列正方形图块，单格最大 256 像素，整图最多 16 兆像素");
+    const decoded=await createImageBitmap(file);
+    if(current!==serial){decoded.close();return}
+    source=decoded;
+    $("note").textContent=file.name+" · "+w+" × "+h+" · 每格 "+w/16+" 像素";
+    refresh();
+  }catch(e){if(current===serial)$("note").textContent=e.message}
+}
+$("choose").onclick=()=>$("file").click();
+$("file").onchange=e=>load(e.target.files[0]);
+$("drop").ondragover=e=>e.preventDefault();
+$("drop").ondrop=e=>{e.preventDefault();load(e.dataTransfer.files[0])};
+$("save").onclick=()=>{
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([buffer],{type:"application/octet-stream"}));
+  a.download="TERRAIN.MCP";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1500);
+};
+</script>
+</html>
