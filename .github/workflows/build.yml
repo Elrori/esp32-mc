@@ -44,3 +44,19 @@ jobs:
           printf 'CONFIG_MC_SD_PROBE=y\nCONFIG_MC_ROTATE_OTHER=y\n' > sdkconfig.probe
           idf.py -B build-probe -D "SDKCONFIG=$PWD/build-probe/sdkconfig" -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.landscape;sdkconfig.probe' build
           grep -qx CONFIG_MC_SD_PROBE=y build-probe/sdkconfig
+  emulator:
+    needs: firmware
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        panel: [square, landscape]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: esp-mc-${{ matrix.panel }}
+          path: image
+      - run: bash tools/emu.sh image/esp-mc-${{ matrix.panel }}.bin

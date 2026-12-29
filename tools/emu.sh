@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Log guest-time, whole-frame DMA throughput. No physical panel attached.
+set -euo pipefail
+image=${1:?usage: bash tools/emu.sh merged.bin}
+if ! command -v esp-emu >/dev/null; then
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  (
+    cd "$dir"
+    base=https://github.com/espressif/esp-emulator/releases/download/v1.6.0
+    file=esp-emu-1.6.0-x86_64-unknown-linux-gnu.tar.gz
+    for asset in "$file" SHA256SUMS; do
+      curl -fLsS --retry 3 "$base/$asset" -o "$asset"
+    done
+    grep -F "$file" SHA256SUMS | sha256sum -c -
+    tar xzf "$file"
+  )
+  export PATH="$(dirname "$(find "$dir" -type f -name esp-emu -print -quit)"):$PATH"
+fi
+esp-emu --version
+# Stop after three full statistics windows, with a wall-clock fallback.
+python3 - "$image" <<'PY'
+import subprocess,sys,re,signal
+p=subprocess.Popen(['esp-emu','--chip','esp32s3','--psram-size','8M','--firmware',sys.argv[1]],
+                   stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace')
+signal.signal(signal.SIGALRM, lambda *_: p.kill())
+signal.alarm(150)
+samples=[]
+try:
+    for line in p.stdout:
+        print(line.rstrip(),flush=True)
+        if re.search('panic.ed|Guru Meditation|abort\\(\\) was called|assert failed',line):
+            sys.exit('guest panic')
+        m=re.search(r'pattern=0 n=(\d+) dma_fps=([\d.]+).*quads=(\d+) shaded=(\d+)',line)
+        if m and all(float(v)>0 for v in m.groups()):
+            samples.append(float(m[2]))
+            if len(samples)==3: break
+finally:
+    p.kill()
+    p.wait()
+if len(samples)!=3: sys.exit('incomplete emulator benchmark')
+print('Guest DMA FPS (not hardware):',samples)
+PY
