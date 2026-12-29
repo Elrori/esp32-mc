@@ -24,3 +24,6 @@ bool edit(const World *src,World *stage,const Player *p,bool place,uint8_t mater
 bool edit_layer(const World *src,World *stage,const Player *p,bool place,uint8_t mat,bool floor_locked);
 void player_hover(const World *w,Player *p,Motion input,float lift);
 bool player_wet(const World *w,const Player *p);
+
+// Resolve the same cell and replacement for mesh staging and journaling.
+void resolve_edit(Hit *h,bool place,uint8_t *mat);

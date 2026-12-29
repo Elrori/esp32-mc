@@ -138,7 +138,7 @@ static void fly(Camera *c,unsigned keys,float dt)
     c->y=clamp(c->y+dt*5.f*((!!(keys&A))-(!!(keys&B))),1,SY-1);
 }
 
-enum { LOAD, SHIFT, CHANGE, ACTION };
+enum { LOAD, SHIFT, CHANGE, ACTION, SAVE_BAR };
 typedef struct {
     World *src,*dst;
     Player player;
@@ -146,6 +146,7 @@ typedef struct {
     unsigned material;
     bool place,ok,disk,failed,survival;
     int status;
+    BuildBar bar;
     Pack pack;
     Survival state;
     bool died;
@@ -183,7 +184,15 @@ static void terrain(void *arg)
             game.life.hp=MAX_HP;
             r.status=survival_action(f,&game,(Menu){CHECKPOINT,0})==OKAY?RESPAWN:STORAGE;
         }
-        if (r.survival && (r.kind==ACTION || r.kind==CHANGE)) {
+        if (!r.survival && (r.kind==SAVE_BAR || r.kind==LOAD) && r.disk) {
+            ENTER_BUS();
+            bool valid=r.kind==LOAD?build_load(&r.bar,"/sd/BUILD.BAR"):
+                                    build_save(&r.bar,"/sd/BUILD.BAR");
+            EXIT_BUS();
+            if (!valid) r.status=STORAGE;
+        }
+        if (r.kind==SAVE_BAR) r.ok=r.status!=STORAGE;
+        else if (r.survival && (r.kind==ACTION || r.kind==CHANGE)) {
             if (r.kind==ACTION && (r.menu.tab==FIRE || r.menu.tab==FINISH) &&
                 !nearby(&game.kiln,&r.player,r.ox,r.oy,r.oz,4.f)) r.status=NEAR_KILN;
             else r.status=r.kind==ACTION?survival_action(f,&game,r.menu):
@@ -258,7 +267,9 @@ static void draw(void *arg)
     int64_t tour=0;
 #endif
     Player player={0};
-    unsigned material=BRICK;
+    BuildBar bar;
+    build_defaults(&bar);
+    int chooser=-1;
     int64_t debt=0;
     Camera camera=camera_path(VALLEY,0);
     int64_t previous=esp_timer_get_time(),origin=previous;
@@ -290,7 +301,7 @@ static void draw(void *arg)
                 status=job.status;
                 notice_end=now+1400000;
             }
-            if (job.ok && job.kind!=ACTION) {
+            if (job.ok && job.kind!=ACTION && job.kind!=SAVE_BAR) {
                 if (job.kind==LOAD || job.kind==SHIFT) burst=(Debris){0};
                 if (job.kind==CHANGE) {
                     swing_start=now;
@@ -308,6 +319,8 @@ static void draw(void *arg)
                     exploring=true;
                     hover=false;
                     survival=job.survival;
+                    chooser=-1;
+                    if (!survival) bar=job.bar;
                     bag=false;
                     loaded=SCENES;
                     walking=spawn_player(w,&player);
@@ -364,19 +377,20 @@ static void draw(void *arg)
 #endif
         if (!busy && dead) { keys=A; pressed=START; }
         if ((pressed&START) && (keys&(A|B))) {
-            job=(Request){.kind=LOAD,.survival=!!(keys&A),.state=state,.died=dead,.pack=pack,.dst=stage,.ox=-32,.oz=-32,.started=now};
+            job=(Request){.kind=LOAD,.bar=bar,.survival=!!(keys&A),.state=state,.died=dead,.pack=pack,.dst=stage,.ox=-32,.oz=-32,.started=now};
             xQueueSend(jobs,&job,portMAX_DELAY);
             busy=true;
             worst=0;
             pressed=0;
         }
-        if (!bag && (pressed&MENU)) {
+        if (!bag && chooser<0 && (pressed&MENU)) {
             pattern=(pattern+1)%3;
             mining=(Mining){0};
         }
         if (pressed&START) {
             scene=exploring?VALLEY:(scene+1)%SCENES;
             burst=(Debris){0};
+            chooser=-1;
             exploring=survival=bag=false;
             automatic=true;
             walking=false;
@@ -446,12 +460,43 @@ static void draw(void *arg)
                 vTaskDelay(1);
                 continue;
             }
+            if (exploring && !survival && chooser<0 && (pressed&SELECT) && (keys&B)) {
+                chooser=0;
+                while (chooser+1<build_count() && build_choice(chooser)!=bar.blocks[bar.slot]) chooser++;
+                jump=false;
+                debt=0;
+                pressed=0;
+            }
+            if (chooser>=0) {
+                if (pressed&(LEFT|RIGHT))
+                    bar.slot=(bar.slot+((pressed&LEFT)?BAR_SIZE-1:1))%BAR_SIZE;
+                if (pressed&(UP|DOWN))
+                    chooser=(chooser+((pressed&UP)?build_count()-1:1))%build_count();
+                if (pressed&A) {
+                    build_assign(&bar,build_choice(chooser));
+                    if (disk) {
+                        job=(Request){.kind=SAVE_BAR,.bar=bar,.started=now};
+                        xQueueSend(jobs,&job,portMAX_DELAY);
+                        busy=true;
+                    }
+                    chooser=-1;
+                } else if (pressed&(B|SELECT)) chooser=-1;
+                if (chooser>=0) {
+                    f.pattern=3;
+                    build_ui(f.pixels,WIDTH,&bar,chooser);
+                    xQueueSend(ready,&f,portMAX_DELAY);
+                    vTaskDelay(1);
+                    continue;
+                }
+                pressed=0;
+                last_frame=now;
+            }
             if (exploring && !survival && (pressed&SELECT)) {
                 hover=!hover;
                 player.speed[1]=0;
                 jump=false;
             }
-            unsigned building=survival?hotbar[slot]:material;
+            unsigned building=BRICK;
             Hit target;
             bool selected=false;
             if (walking) {
@@ -461,7 +506,7 @@ static void draw(void *arg)
                 float steer=!!(keys&RIGHT)-!!(keys&LEFT);
                 if (pressed&A) {
                     if (modifier && survival) slot=(slot+1)%BAR_SIZE;
-                    else if (modifier) material=material==BRICK?LOG:material==LOG?ROCK:BRICK;
+                    else if (modifier) bar.slot=(bar.slot+1)%BAR_SIZE;
                     else jump=true;
                 }
                 while (debt>=50000) {
@@ -471,7 +516,7 @@ static void draw(void *arg)
                     bool wet=!hover && player_wet(w,&player);
                     if (wet && !modifier && (keys&A)) m.jump=true;
                     if (exploring && hover) {
-                        float lift=modifier?((keys&(UP|DOWN|LEFT|RIGHT|A|R))?0:-1):!!(keys&A);
+                        float lift=modifier?((keys&(UP|DOWN|LEFT|RIGHT|A|R|L))?0:-1):!!(keys&A);
                         player_hover(w,&player,m,lift);
                     } else player_step(w,&player,m);
                     if (survival) {
@@ -488,7 +533,16 @@ static void draw(void *arg)
                 }
                 camera=eyes(&player);
                 selected=pick(w,camera,5.f,&target);
-                building=survival?hotbar[slot]:material;
+                if (exploring && !survival && modifier && (pressed&L)) {
+                    pressed&=~(L|R);
+                    if (selected && build_assign(&bar,target.material) && disk) {
+                        job=(Request){.kind=SAVE_BAR,.bar=bar,.started=now};
+                        xQueueSend(jobs,&job,portMAX_DELAY);
+                        busy=true;
+                    }
+                }
+                building=survival?hotbar[slot]:bar.blocks[bar.slot];
+                if (building==TORCH_ITEM) building=TORCH;
                 if (modifier && building==BRICK) building=SLAB;
                 if (exploring && !busy) {
                     int dx=frontier_shift(player.pos[0]), dz=frontier_shift(player.pos[2]);
@@ -546,6 +600,7 @@ static void draw(void *arg)
                 else fly(&camera,keys,dt);
             }
             int64_t t=esp_timer_get_time();
+            water_tick((unsigned)(now/180000));
             daylight(survival?sunlight(state.life.clock):255);
             f.stats=render(w,camera,WIDTH,f.pixels,depth);
             if (walking) {
@@ -559,14 +614,14 @@ static void draw(void *arg)
                     altitude(f.pixels,oy+(int)floorf(player.pos[1]),hover);
                     uint16_t state=busy?0xffe0:fault?0xf800:disk?0x07e0:0x07ff;
                     for (int y=0;y<4;y++) for (int x=0;x<4;x++)
-                        f.pixels[(survival?4+y:VIEW_H-8+y)*WIDTH+x+(survival?28:12)]=state;
+                        f.pixels[(4+y)*WIDTH+x+28]=state;
                 }
                 float swing=now-swing_start<240000?sinf((now-swing_start)*.00001308997f):0;
                 if (survival && mining.required) swing=fabsf(sinf(mining.elapsed*.01309f));
                 unsigned held_id=building==KILN?FURNACE:building;
                 if (!survival || (pack.qty[hotbar[slot]] && !(building==KILN && state.kiln.mat)))
                     held_block(f.pixels,WIDTH,held_id,swing);
-                uint16_t indicator=material==BRICK?0xe408:material==LOG?0x92a4:0xbdf7;
+
                 if (survival) {
                     for (int i=0;i<MAX_DROPS;i++) {
                         Change c=state.drops[i];
@@ -582,8 +637,7 @@ static void draw(void *arg)
                         f.pixels[68*WIDTH+WIDTH/2-15+x]=
                             x*mining.required<30*mining.elapsed?0xffec:0x1082;
                 }
-                else for (int y=0;y<8;y++) for (int x=0;x<8;x++)
-                    f.pixels[(VIEW_H-10+y)*WIDTH+x+2]=(x&&y&&x<7&&y<7)?indicator:0;
+                else build_ui(f.pixels,WIDTH,&bar,-1);
                 for (int y=-1;y<=0;y++) for (int x=-1;x<=0;x++)
                     f.pixels[(VIEW_H/2+y)*WIDTH+WIDTH/2+x]=selected?0x07e0:0xffff;
             }

@@ -17,7 +17,7 @@ static bool solid(const World *w,int x,int y,int z)
 {
     if (x<0 || x>=SX || y<0 || y>=SY || z<0 || z>=SZ) return true;
     int m=w->block[z][x][y];
-    return m!=AIR && m!=WATER;
+    return m!=AIR && m!=WATER && m!=TORCH;
 }
 
 static bool blocked(const World *w,const float pos[3])
@@ -111,6 +111,14 @@ static void move(const World *w,Player *p,Motion m,bool hover,float lift)
     float v=(wet?2.1f:4.f)/fmaxf(1.f,sqrtf(m.forward*m.forward+m.side*m.side));
     float s=sinf(p->yaw),c=cosf(p->yaw),acc=p->grounded?.55f:.13f;
     if (wet) acc=.22f;
+    else if (p->grounded && !hover) {
+        int floor_cell[]={(int)p->pos[0],(int)floorf(p->pos[1]-.05f),(int)p->pos[2]};
+        if (inside(floor_cell)) {
+            int m=w->block[floor_cell[2]][floor_cell[0]][floor_cell[1]];
+            if (m==SNOW) acc=.14f;
+            if (m==SAND) { acc=.72f; v*=.84f; }
+        }
+    }
     p->speed[0]+=acc*(v*(m.forward*s+m.side*c)-p->speed[0]);
     p->speed[2]+=acc*(v*(m.forward*c-m.side*s)-p->speed[2]);
     if (hover) p->speed[1]=lift*6.f;
@@ -146,21 +154,30 @@ bool pick(const World *w,Camera c,float reach,Hit *h)
     while (inside(h->cell) && h->distance<=reach) {
         int m=w->block[h->cell[2]][h->cell[0]][h->cell[1]];
         if (m!=AIR && m!=WATER) {
-            float top=h->cell[1]+block_height(m);
-            float y=origin[1]+dir[1]*h->distance;
-            if (m!=SLAB || y<top || (y==top && dir[1]<0)) {
+            Shape shape=shape_of(m);
+            if (shape.height==16 && !shape.inset) { h->material=m; return true; }
+            float enter=h->distance,leave=reach;
+            int face=-1;
+            for (int i=0;i<3;i++) {
+                float lo_edge=h->cell[i]+(i==1?0:shape.inset/16.f);
+                float hi_edge=h->cell[i]+(i==1?shape.height:16-shape.inset)/16.f;
+                if (isinf(stride[i])) {
+                    if (origin[i]<lo_edge || origin[i]>=hi_edge) leave=-1;
+                } else {
+                    float a=((step[i]>0?lo_edge:hi_edge)-origin[i])/dir[i];
+                    float b=((step[i]>0?hi_edge:lo_edge)-origin[i])/dir[i];
+                    if (a>enter) { enter=a; face=i; }
+                    if (b<leave) leave=b;
+                }
+            }
+            if (enter<=leave) {
+                if (face>=0) {
+                    memset(h->normal,0,sizeof(h->normal));
+                    h->normal[face]=-step[face];
+                }
+                h->distance=enter;
                 h->material=m;
                 return true;
-            }
-            if (dir[1]<-1e-6f) {
-                float t=(top-origin[1])/dir[1];
-                if (t<=reach && t<=next[0] && t<=next[2]) {
-                    h->distance=t;
-                    h->normal[0]=h->normal[2]=0;
-                    h->normal[1]=1;
-                    h->material=m;
-                    return true;
-                }
             }
         }
         int axis=next[1]<next[0]?1:0;
@@ -179,14 +196,26 @@ bool edit(const World *src,World *stage,const Player *p,bool place,uint8_t mat)
     return edit_layer(src,stage,p,place,mat,true);
 }
 
+void resolve_edit(Hit *h,bool place,uint8_t *mat)
+{
+    if (!place) { *mat=AIR; return; }
+    if (*mat==SLAB && h->material==SLAB && h->normal[1]==1) {
+        *mat=DOUBLE_SLAB;
+        return;
+    }
+    for (int i=0;i<3;i++) h->cell[i]+=h->normal[i];
+}
+
 bool edit_layer(const World *src,World *stage,const Player *p,bool place,uint8_t mat,bool floor_locked)
 {
     Hit h;
     if (src==stage || !pick(src,eyes(p),5.f,&h)) return false;
+    if (place && (!mat || mat>=MAT_COUNT || mat==WATER || mat==DOUBLE_SLAB)) return false;
+    resolve_edit(&h,place,&mat);
     if (place) {
-        if (!mat || mat>=MAT_COUNT || mat==WATER) return false;
-        for (int i=0;i<3;i++) h.cell[i]+=h.normal[i];
-        if (!inside(h.cell) || src->block[h.cell[2]][h.cell[0]][h.cell[1]]!=AIR) return false;
+        if (!inside(h.cell)) return false;
+        int old=src->block[h.cell[2]][h.cell[0]][h.cell[1]];
+        if (old!=(mat==DOUBLE_SLAB?SLAB:AIR)) return false;
     }
     if (floor_locked && !h.cell[1]) return false;
     memcpy(stage->block,src->block,sizeof(stage->block));

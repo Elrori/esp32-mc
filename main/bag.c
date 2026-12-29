@@ -68,12 +68,12 @@ void bag_hud(uint16_t *v,int w,const Pack *p,int slot,int status)
 {
     char buf[48];
     for (int i=0;i<BAR_SIZE;i++) {
-        int x=(w-120)/2+i*20,id=hotbar[i];
-        rect(v,w,x,107,19,12,i==slot?0xffec:0x2104);
-        rect(v,w,x+1,108,17,10,0x1082);
-        rect(v,w,x+2,110,5,6,items[id].color);
+        int x=(w-119)/2+i*17,id=hotbar[i];
+        rect(v,w,x,107,16,12,i==slot?0xffec:0x2104);
+        rect(v,w,x+1,108,14,10,0x1082);
+        rect(v,w,x+2,110,4,6,items[id].color);
         snprintf(buf,sizeof(buf),"%u",p->qty[id]);
-        label(v,w,x+9,110,buf,0xffff);
+        label(v,w,x+7,110,buf,0xffff);
     }
     label(v,w,34,4,items[hotbar[slot]].name,0xffff);
     rect(v,w,w-39,2,37,7,0x1082);
@@ -82,5 +82,35 @@ void bag_hud(uint16_t *v,int w,const Pack *p,int slot,int status)
         kiln(buf,sizeof(buf),p);
         rect(v,w,2,96,w-4,9,0x1082);
         label(v,w,5,98,status?notices[status]:buf,0xffec);
+    }
+}
+
+static const char *const names[MAT_COUNT]={"AIR","GRASS","SOIL","STONE","SAND",
+    "LOG","PINE","LEAVES","WATER","BRICK","SNOW","ORE","KILN","SLAB","DOUBLE","TORCH"};
+static const uint16_t swatch[MAT_COUNT]={0,0x9686,0xb389,0xb5da,0xf6ca,0xd449,
+    0x344a,0xfce6,0x467f,0xf34a,0xffff,0xfca8,0x9cf3,0xbb47,0xf34a,0xffe7};
+
+void build_ui(uint16_t *v,int w,const BuildBar *bar,int row)
+{
+    if (row>=0) {
+        rect(v,w,0,0,w,120,0x1083);
+        label(v,w,5,5,"BUILD   LEFT RIGHT SLOT",0x6f79);
+        int first=row>5?row-5:0;
+        for (int i=0;i<6 && first+i<build_count();i++) {
+            int id=build_choice(first+i),y=15+i*11;
+            if (first+i==row) rect(v,w,2,y,w-4,10,0x324b);
+            rect(v,w,6,y+2,6,6,swatch[id]);
+            label(v,w,18,y+2,names[id],0xffff);
+        }
+        label(v,w,5,86,"UP DOWN BLOCK    A SET",0xffcb);
+        label(v,w,5,96,"B CANCEL",0xbdd7);
+    } else {
+        rect(v,w,34,2,30,9,0x1083);
+        label(v,w,36,4,names[bar->blocks[bar->slot]],0xffff);
+    }
+    for (int i=0;i<BAR_SIZE;i++) {
+        int x=(w-119)/2+i*17;
+        rect(v,w,x,107,16,12,i==bar->slot?0xffec:0x2104);
+        rect(v,w,x+2,109,12,8,swatch[bar->blocks[i]]);
     }
 }

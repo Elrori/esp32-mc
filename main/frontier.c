@@ -311,13 +311,59 @@ static void expand(Frontier *f,World *w,int x,int y,int z,int ox,int oy,int oz)
     }
 }
 
+// Determine whether each column is covered outside the active vertical window.
+// Natural foliage transmits skylight. Logs and edited roofs block it.
+static void overhead(Frontier *f,World *w,int ox,int top,int oz)
+{
+    memset(w->above,0,sizeof(w->above));
+    for (int z=0;z<SZ;z++) for (int x=0;x<SX;x++) {
+        int a=ox+x,b=oz+z;
+        int h=ground(f,a,b);
+        if (h>=10 && h<=17 && !(a%7) && !(b%7) && hash(a,b,f->seed)%3) h+=4;
+        w->above[z][x]=h>top;
+    }
+    // Re-evaluate edited columns once, newest write wins at each height.
+    for (unsigned i=0;i<f->count;i++) {
+        Change c=f->log[i];
+        int x=c.x-ox,z=c.z-oz;
+        if ((unsigned)x>=SX || (unsigned)z>=SZ || c.y<top || w->above[z][x]>=2) continue;
+        uint32_t edited[WORLD_HEIGHT/32]={0};
+        bool covered=false;
+        for (int base=top;base<=MAX_Y && !covered;base+=16) {
+            unsigned link=f->heads[bucket(c.x,base,c.z)];
+            for (;link;link=f->next[link-1]) {
+                Change v=f->log[link-1];
+                if (v.x!=c.x || v.z!=c.z || v.y<base || v.y>=base+16) continue;
+                unsigned y=v.y-MIN_Y,bit=1u<<(y&31);
+                if (edited[y/32]&bit) continue;
+                edited[y/32]|=bit;
+                if (!open_light(v.mat)) { covered=true; break; }
+            }
+        }
+        int h=ground(f,c.x,c.z);
+        if (h>=10 && h<=17 && !(c.x%7) && !(c.z%7) && hash(c.x,c.z,f->seed)%3) h+=4;
+        for (int y=h-1;!covered && y>=top;y--) {
+            int k=y-MIN_Y;
+            if (edited[k/32]&(1u<<(k&31))) continue;
+            if (y<0) {
+                int band=noise(c.x,c.z,8,f->seed+99),g=noise(c.x,c.z,16,f->seed+111);
+                if ((g>=4 && g<=7 && (y&15)>=band && (y&15)<band+4) || (band==6 && g==6)) continue;
+            }
+            covered=true;
+        }
+        w->above[z][x]=2+covered;
+    }
+    for (int z=0;z<SZ;z++) for (int x=0;x<SX;x++) w->above[z][x]&=1;
+}
+
 bool frontier_window(Frontier *f,World *dst,int x,int y,int z)
 {
     if (x < -LIMIT || z < -LIMIT || x>LIMIT-SX || z>LIMIT-SZ ||
         y<MIN_Y || y>MAX_Y+1-SY || x%16 || y%16 || z%16) return false;
     for (int k=0;k<SZ;k+=16) for (int i=0;i<SX;i+=16) for (int j=0;j<SY;j+=16)
         expand(f,dst,i,j,k,x,y,z);
-    if (!mesh_build(dst)) return false;
+    overhead(f,dst,x,y+SY,z);
+    if (!mesh_window(dst)) return false;
     f->base_y=y;
     return true;
 }
@@ -332,10 +378,11 @@ bool frontier_edit(Frontier *f,const World *src,World *dst,int x,int z,
 {
     Hit h;
     if (!pick(src,eyes(p),5.f,&h)) return false;
-    if (place) for (int i=0;i<3;i++) h.cell[i]+=h.normal[i];
+    uint8_t result=mat;
+    resolve_edit(&h,place,&result);
     int y=f->base_y+h.cell[1];
     if (y<=MIN_Y || y>MAX_Y || !edit_layer(src,dst,p,place,mat,f->base_y==MIN_Y)) return false;
-    return frontier_append(f,(Change){x+h.cell[0],z+h.cell[2],y,place?mat:AIR});
+    return frontier_append(f,(Change){x+h.cell[0],z+h.cell[2],y,result});
 }
 
 int frontier_shift(float pos)
@@ -352,7 +399,7 @@ int frontier_vertical(int base,float feet)
 
 // A survival transaction always includes the post-action pack. No MC2 side write.
 enum { SV_SIZE=64, SV_END=60, SV_LIMIT=65536 };
-_Static_assert(ITEM_COUNT==19 && sizeof(Pack)==23,"version SV4 inventory layout");
+_Static_assert(TORCH_ITEM==19 && ITEM_COUNT==20,"SV4 v3 inventory layout");
 
 bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory)
 {
@@ -371,16 +418,18 @@ bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory)
     uint8_t b[SV_SIZE];
     bool ok=true;
     while (fread(b,1,sizeof(b),fp)==sizeof(b)) {
-        Pack p;
-        memcpy(&p,b+24,sizeof(p));
-        if (memcmp(b,"SV4",3) || (b[3]!=1 && b[3]!=2) || get(b+4)!=seed || get(b+8)!=s->seq ||
+        Pack p={.food=b[43],.effort=b[44],.product=b[45],.ticks=b[46]};
+        memcpy(p.qty,b+24,19);
+        if (b[3]==3) p.qty[TORCH_ITEM]=b[53];
+        if (memcmp(b,"SV4",3) || (b[3]<1 || b[3]>3) || get(b+4)!=seed || get(b+8)!=s->seq ||
             s->seq>=SV_LIMIT || crc(b,SV_END)!=get(b+SV_END) || !pack_valid(&p) ||
             b[23]>1) { ok=false; break; }
         int slot=b[51],id=b[52];
-        if (b[3]==2) {
+        unsigned amount=b[3]==3?b[54]:1;
+        if (b[3]>=2) {
             unsigned clock=b[48]+256*b[49];
             if (!b[47] || b[47]>MAX_HP || clock>=DAY_TICKS || slot>MAX_DROPS ||
-                (slot && (id>=ITEM_COUNT || (id && (!items[id].limit || !b[23] || b[22] ||
+                (slot && (id>=ITEM_COUNT || (id && (!amount || amount>2 || (amount==2 && id!=BRICK) || !items[id].limit || !b[23] || b[22] ||
                 s->drops[slot-1].mat)) || (!id && (!s->drops[slot-1].mat || b[23]))))) {
                 ok=false; break;
             }
@@ -393,7 +442,7 @@ bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory)
             index_change(f,c);
             if (c.mat==FURNACE) s->kiln=c;
             if (!c.mat && s->kiln.x==c.x && s->kiln.y==c.y && s->kiln.z==c.z) s->kiln.mat=0;
-            if (slot) { c.mat=id; s->drops[slot-1]=c; }
+            if (slot) { c.mat=id; s->drops[slot-1]=c; s->amounts[slot-1]=amount; }
         } else if (slot) s->drops[slot-1].mat=0;
         s->pack=p;
         s->seq++;
@@ -404,12 +453,12 @@ bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory)
     return ok;
 }
 
-static int commit_pack(Frontier *f,Survival *s,Pack p,const Change *c,int slot,int drop)
+static int commit_pack(Frontier *f,Survival *s,Pack p,const Change *c,int slot,int drop,int amount)
 {
     if (f->failed || s->seq>=SV_LIMIT || !pack_valid(&p) ||
         (c && (!valid(*c) || f->count>=MAX_CHANGES))) return STORAGE;
     if (*f->path) {
-        uint8_t b[SV_SIZE]="SV4\2";
+        uint8_t b[SV_SIZE]="SV4\3";
         b[47]=s->life.hp;
         b[48]=s->life.clock;
         b[49]=s->life.clock>>8;
@@ -424,7 +473,9 @@ static int commit_pack(Frontier *f,Survival *s,Pack p,const Change *c,int slot,i
             b[22]=c->mat;
             b[23]=1;
         }
-        memcpy(b+24,&p,sizeof(p));
+        memcpy(b+24,p.qty,19);
+        b[43]=p.food; b[44]=p.effort; b[45]=p.product; b[46]=p.ticks;
+        b[53]=p.qty[TORCH_ITEM]; b[54]=amount;
         put(b+SV_END,crc(b,SV_END));
         if (!write_record(f,s->seq,b,sizeof(b))) {
             f->failed=true;
@@ -439,6 +490,7 @@ static int commit_pack(Frontier *f,Survival *s,Pack p,const Change *c,int slot,i
     if (slot>=0) {
         if (c) s->drops[slot]=*c;
         s->drops[slot].mat=drop;
+        s->amounts[slot]=amount;
     }
     s->seq++;
     s->pack=p;
@@ -451,11 +503,11 @@ int survival_action(Frontier *f,Survival *s,Menu m)
     if (m.tab==PICKUP) {
         if ((unsigned)m.row>=MAX_DROPS || !s->drops[m.row].mat) return UNUSABLE;
         int id=s->drops[m.row].mat;
-        if (next.qty[id]>=items[id].limit) return FULL;
-        next.qty[id]++;
-        return commit_pack(f,s,next,NULL,m.row,0);
+        if (next.qty[id]+s->amounts[m.row]>items[id].limit) return FULL;
+        next.qty[id]+=s->amounts[m.row];
+        return commit_pack(f,s,next,NULL,m.row,0,0);
     }
-    if (m.tab==CHECKPOINT) return commit_pack(f,s,next,NULL,-1,0);
+    if (m.tab==CHECKPOINT) return commit_pack(f,s,next,NULL,-1,0,0);
     int rc=pack_action(&next,m);
     if (rc) return rc;
     unsigned before=s->life.hp;
@@ -463,7 +515,7 @@ int survival_action(Frontier *f,Survival *s,Menu m)
         int hp=before+(menu_item(m)==MEAL?6:2);
         s->life.hp=hp>MAX_HP?MAX_HP:hp;
     }
-    rc=commit_pack(f,s,next,NULL,-1,0);
+    rc=commit_pack(f,s,next,NULL,-1,0,0);
     if (rc) s->life.hp=before;
     return rc;
 }
@@ -474,7 +526,7 @@ int survival_edit(Frontier *f,Survival *s,const World *src,World *dst,
     Hit h;
     if (!pick(src,eyes(p),5,&h)) return RANGE_ERR;
     Pack next=s->pack;
-    int slot=-1,drop=0;
+    int slot=-1,drop=0,amount=0;
     if (place && mat==KILN) {
         if (!next.qty[KILN]) return NEED;
         if (s->kiln.mat) return OCCUPIED;
@@ -485,17 +537,51 @@ int survival_edit(Frontier *f,Survival *s,const World *src,World *dst,
         int rc=pack_edit(&next,place?mat:h.material,place);
         if (rc) return rc;
     }
-    if (place) for (int i=0;i<3;i++) h.cell[i]+=h.normal[i];
+    uint8_t result=mat;
+    resolve_edit(&h,place,&result);
     int y=f->base_y+h.cell[1];
     if (y<=MIN_Y || y>MAX_Y || !edit_layer(src,dst,p,place,mat,f->base_y==MIN_Y))
         return OCCUPIED;
-    Change c={ox+h.cell[0],oz+h.cell[2],y,place?mat:AIR};
+    Change c={ox+h.cell[0],oz+h.cell[2],y,result};
     if (!place && h.material!=FURNACE && !nearby(&(Change){c.x,c.z,c.y,1},p,ox,f->base_y,oz,2.25f)) {
         for (int i=1;i<ITEM_COUNT;i++) if (next.qty[i]>s->pack.qty[i]) drop=i;
         if (!drop) return UNUSABLE;
         for (int i=0;i<MAX_DROPS;i++) if (!s->drops[i].mat) { slot=i; break; }
         if (slot<0) return FULL;
-        next.qty[drop]--;
+        amount=next.qty[drop]-s->pack.qty[drop];
+        next.qty[drop]-=amount;
     }
-    return commit_pack(f,s,next,&c,slot,drop);
+    return commit_pack(f,s,next,&c,slot,drop,amount);
+}
+
+// A separate, optional per-card layout. Never parse it as a world journal.
+bool build_load(BuildBar *bar,const char *path)
+{
+    FILE *fp=fopen(path,"rb");
+    if (!fp) return errno==ENOENT;
+    uint8_t b[16];
+    bool ok=fread(b,1,16,fp)==16 && fgetc(fp)==EOF && !ferror(fp);
+    if (fclose(fp) || !ok || memcmp(b,"BAR1",4) || crc(b,12)!=get(b+12) ||
+        b[11]>=BAR_SIZE) return false;
+    BuildBar next={0};
+    for (int i=0;i<BAR_SIZE;i++) {
+        next.slot=i;
+        if (!build_assign(&next,b[4+i])) return false;
+    }
+    next.slot=b[11];
+    *bar=next;
+    return true;
+}
+
+bool build_save(const BuildBar *bar,const char *path)
+{
+    _Static_assert(BAR_SIZE==7,"BAR1 format");
+    uint8_t b[16]="BAR1";
+    memcpy(b+4,bar->blocks,BAR_SIZE);
+    b[11]=bar->slot;
+    put(b+12,crc(b,12));
+    FILE *fp=fopen(path,"wb");
+    if (!fp) return false;
+    bool ok=fwrite(b,1,16,fp)==16 && !fflush(fp) && !fsync(fileno(fp));
+    return fclose(fp)==0 && ok;
 }

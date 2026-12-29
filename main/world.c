@@ -84,27 +84,82 @@ bool world_generate(World *w,int scene)
 // interior chunk boundary never generates two coincident faces.
 bool mesh_build(World *w)
 {
+    memset(w->above,0,sizeof(w->above));
+    return mesh_window(w);
+}
+
+bool mesh_window(World *w)
+{
     return mesh_update(w,NULL,NULL);
 }
 
-// Reuse unchanged sections from the previous snapshot. A boundary edit also
-// affects the neighboring section that owns the opposite face.
-static bool dirty(const int origin[3],const int cell[3])
+// A light's value decreases at each step. Recursion never exceeds 8 frames.
+static void spread(World *w,int x,int y,int z,int value)
+{
+    if ((unsigned)x>=SX || (unsigned)y>=SY || (unsigned)z>=SZ ||
+        w->local[z][x][y]>=value || !open_light(w->block[z][x][y])) return;
+    w->local[z][x][y]=value;
+    if (--value) {
+        spread(w,x+1,y,z,value); spread(w,x-1,y,z,value);
+        spread(w,x,y+1,z,value); spread(w,x,y-1,z,value);
+        spread(w,x,y,z+1,value); spread(w,x,y,z-1,value);
+    }
+}
+
+static void light_window(World *w,const World *src,const int cell[3])
+{
+    if (src) memcpy(w->above,src->above,sizeof(w->above));
+    if (src && !src->has_lights && w->block[cell[2]][cell[0]][cell[1]]!=TORCH) {
+        w->has_lights=false;
+        memcpy(w->roof,src->roof,sizeof(w->roof));
+        int x=cell[0],z=cell[2],h=SY;
+        if (!w->above[z][x]) while (h && open_light(w->block[z][x][h-1])) h--;
+        w->roof[z][x]=h;
+        return;
+    }
+    w->has_lights=false;
+    memset(w->local,0,sizeof(w->local));
+    for (int z=0;z<SZ;z++) for (int x=0;x<SX;x++) {
+        int h=w->above[z][x]?SY:0;
+        for (int y=SY-1;y>=0;y--) {
+            int m=w->block[z][x][y];
+            if (!h && !open_light(m)) h=y+1;
+            if (m==TORCH) {
+                w->has_lights=true;
+                spread(w,x,y,z,8);
+            }
+        }
+        w->roof[z][x]=h;
+    }
+}
+
+// Sky changes affect an entire column. A torch can affect sections diagonally.
+static bool dirty(const int origin[3],const int cell[3],bool lit)
 {
     int distance=0;
     for (int i=0;i<3;i++) {
+        if (i==1) continue;
         int u=cell[i]-origin[i];
         if (u<0) distance-=u;
         if (u>=SECTION) distance+=u-SECTION+1;
     }
-    return distance<=1;
+    return distance<=(lit?8:1);
+}
+
+static int exposure(const World *w,int x,int y,int z)
+{
+    if ((unsigned)x>=SX || (unsigned)z>=SZ) return 0;
+    int sky=y>=w->roof[z][x] && !w->above[z][x];
+    int local=w->has_lights && (unsigned)y<SY?w->local[z][x][y]:0;
+    return (sky?0:1) | (((local+1)/2)<<1);
 }
 
 bool mesh_update(World *w,const World *src,const int cell[3])
 {
     _Static_assert(SX%SECTION==0 && SY%SECTION==0 && SZ%SECTION==0,"whole sections");
     const int size[]={SX,SY,SZ};
-    uint8_t mask[SECTION][SECTION];
+    uint16_t mask[SECTION][SECTION];
+    light_window(w,src,cell);
     w->count=w->exposed=0;
     w->groups=0;
     for (int oz=0;oz<SZ;oz+=SECTION)
@@ -113,13 +168,14 @@ bool mesh_update(World *w,const World *src,const int cell[3])
         int origin[]={ox,oy,oz};
         Group *g=&w->group[w->groups];
         g->first=w->count;
-        if (src && !dirty(origin,cell)) {
+        if (src && !dirty(origin,cell,w->has_lights || src->has_lights)) {
             for (unsigned n=0;n<src->groups;n++) {
                 const Group *old=&src->group[n];
                 if (old->center[0]!=ox+SECTION/2 || old->center[1]!=oy+SECTION/2 ||
                     old->center[2]!=oz+SECTION/2) continue;
                 if (w->count+old->count>MAX_QUADS) return false;
                 memcpy(w->faces+w->count,src->faces+old->first,old->count*sizeof(Quad));
+                memcpy(w->shade+w->count,src->shade+old->first,old->count);
                 *g=*old;
                 g->first=w->count;
                 w->count+=old->count;
@@ -143,6 +199,7 @@ bool mesh_update(World *w,const World *src,const int cell[3])
                     p[d]=neighbor;
                     if (m && neighbor>=0 && neighbor<size[d]) {
                         int other=w->block[p[2]][p[0]][p[1]];
+                        if (m==TORCH || other==TORCH || (foliage(other) && !foliage(m))) other=0;
                         if (other && d==1) {
                             // A slab never touches the block above it.
                             if ((sign>0?m:other)!=SLAB) m=0;
@@ -151,28 +208,34 @@ bool mesh_update(World *w,const World *src,const int cell[3])
                             else m=0;
                         }
                     }
-                    mask[v][u]=(uint8_t)m;
+                    if (m) {
+                        int light=m==TORCH?8:exposure(w,p[0],p[1],p[2]);
+                        m|=light<<8;
+                    }
+                    mask[v][u]=m;
                     w->exposed+=(m!=0);
                 }
                 for (int v=0;v<SECTION;v++) for (int u=0;u<SECTION;) {
                     int m=mask[v][u];
                     if (!m) { u++; continue; }
                     int end=u+1;
-                    bool partial=d!=1 && (m==SLAB || (m&UPPER_STRIP));
-                    if (!(partial && a==1))
+                    int id=m&255;
+                    bool partial=d!=1 && (id==SLAB || (id&UPPER_STRIP));
+                    if (id!=TORCH && !(partial && a==1))
                         while (end<SECTION && mask[v][end]==m) end++;
                     int top=v+1;
-                    while (top<SECTION && !(partial && b==1)) {
+                    while (id!=TORCH && top<SECTION && !(partial && b==1)) {
                         int x=u;
                         while (x<end && mask[top][x]==m) x++;
                         if (x!=end) break;
                         top++;
                     }
                     if (w->count>=MAX_QUADS) return false;
+                    w->shade[w->count]=m>>8;
                     Quad *q=&w->faces[w->count++];
                     q->start[d]=k+(sign>0); q->start[a]=i+u; q->start[b]=j+v;
-                    q->axis=d; q->sign=sign; q->material=m; q->du=end-u; q->dv=top-v;
-                    for (int y=v;y<top;y++) memset(&mask[y][u],0,end-u);
+                    q->axis=d; q->sign=sign; q->material=id; q->du=end-u; q->dv=top-v;
+                    for (int y=v;y<top;y++) memset(&mask[y][u],0,(end-u)*sizeof(mask[0][0]));
                     u=end;
                 }
             }

@@ -19,13 +19,41 @@ typedef struct {
     Stats stats;
 } View;
 
-enum { SIDE_GRASS=FURNACE+1, LOG_END, TEXTURES };
+enum { SIDE_GRASS=FURNACE+1, LOG_END, PACK_END, TEXTURES=PACK_END+1 };
 _Static_assert(LOG_END==14,"EMTX v1 tile IDs");
 static unsigned sun=255;
 static uint16_t original[4][TEXTURES][8];
 static const int light[]={139,183,213,255};
 static uint8_t tiles[TEXTURES][256];
-static uint16_t palette[4][TEXTURES][8];
+static uint16_t palette[32][TEXTURES][8];
+static uint8_t waves[256];
+static unsigned phase;
+static void prepare_tiles(void)
+{
+    phase=0;
+    memcpy(waves,tiles[WATER],256);
+    for (int i=0;i<256;i++) {
+        int x=i%16,y=i/16;
+        tiles[TORCH][i]=y>8?7:y>6?5:1;
+        if (((x*29+y*67+x*y*5)%23)<3) {
+            tiles[PINE][i]=255;
+            tiles[GOLD][i]=255;
+        }
+    }
+    for (int l=0;l<4;l++) for (int t=0;t<8;t++)
+        palette[l][TORCH][t]=t>=7?0xffea:t>=5?0xfba3:0x91c4;
+    memcpy(original,palette,sizeof(original));
+    sun=256;
+    daylight(255);
+}
+
+void water_tick(unsigned frame)
+{
+    frame&=15;
+    if (frame==phase) return;
+    phase=frame;
+    for (int i=0;i<256;i++) tiles[WATER][i]=waves[(i+16*phase)&255];
+}
 
 static inline uint16_t rgb(int r,int g,int b)
 {
@@ -79,25 +107,38 @@ void textures_init(void)
         }
     }
 #endif
-    memcpy(original,palette,sizeof(original));
+    prepare_tiles();
 }
 
 void daylight(unsigned level)
 {
     if (level>255) level=255;
     if (level==sun) return;
+    bool fresh=sun==256;
     sun=level;
-    for (int l=0;l<4;l++) for (int m=0;m<TEXTURES;m++) for (int t=0;t<8;t++) {
-        unsigned c=original[l][m][t];
-        palette[l][m][t]=(((c>>11)*sun/255)<<11) |
-            ((((c>>5)&63)*sun/255)<<5) | ((c&31)*sun/255);
+    // 4 directions per bank: sun, shadow, 4 torch levels, 2 fog bands.
+    const unsigned factors[]={sun,54,91,144,195,255,sun,sun};
+    for (int bank=0;bank<8;bank++) {
+        if (bank>0 && bank<6 && !fresh) continue;
+        unsigned f=factors[bank];
+        for (int l=0;l<4;l++) for (int m=0;m<TEXTURES;m++) for (int t=0;t<8;t++) {
+            unsigned c=original[l][m][t];
+            unsigned r=(c>>11)*f/255,g=((c>>5)&63)*f/255,b=(c&31)*f/255;
+            if (bank>=6) {
+                unsigned mix=bank-5;
+                r=(r*(4-mix)+mix*18*f/255)/4;
+                g=(g*(4-mix)+mix*48*f/255)/4;
+                b=(b*(4-mix)+mix*29*f/255)/4;
+            }
+            palette[bank*4+l][m][t]=(r<<11)|(g<<5)|b;
+        }
     }
 }
 
 // Validate the whole bounded file before changing any live texture.
 int textures_load(const char *path)
 {
-    enum { STRIDE=281, MAX_BYTES=12+(TEXTURES-1)*STRIDE };
+    enum { STRIDE=281, MAX_BYTES=12+(PACK_END-1)*STRIDE };
     FILE *fp=fopen(path,"rb");
     if (!fp) return errno==ENOENT?0:-1;
     uint8_t *buf=malloc(MAX_BYTES+1);
@@ -115,7 +156,7 @@ int textures_load(const char *path)
     unsigned seen=0;
     for (int i=0;i<buf[6];i++) {
         const uint8_t *r=buf+8+i*STRIDE;
-        if (!*r || *r>=TEXTURES || (seen&(1u<<*r))) goto bad;
+        if (!*r || *r>=PACK_END || (seen&(1u<<*r))) goto bad;
         seen|=1u<<*r;
         for (int j=1;j<=256;j++) if (r[j]>7) goto bad;
     }
@@ -128,7 +169,7 @@ int textures_load(const char *path)
             palette[l][*r][t]=rgb(c[0]*light[l]/255,c[1]*light[l]/255,c[2]*light[l]/255);
         }
     }
-    memcpy(original,palette,sizeof(original));
+    prepare_tiles();
     int count=buf[6];
     free(buf);
     return count;
@@ -192,6 +233,7 @@ static void span(View *v,int y,Edge l,Edge r,int mat,int light)
     const uint16_t *pal=palette[light][mat];
     if (end==start+1) {
         unsigned idx=tex[((ty>>4)&240)|((tx>>8)&15)];
+        if (idx==255) return;
         v->depth[row+start]=(uint16_t)(z*DEPTH_SCALE);
         v->pixels[row+start]=(idx&8)?palette[light][GRASS][idx&7]:pal[idx];
         v->stats.shaded++;
@@ -211,10 +253,12 @@ static void span(View *v,int y,Edge l,Edge r,int mat,int light)
             int at=row+x;
             int depth=(int)(z*DEPTH_SCALE);
             if (depth>v->depth[at]) {
-                v->depth[at]=(uint16_t)depth;
                 unsigned idx=tex[((ty>>4)&240)|((tx>>8)&15)];
-                v->pixels[at]=(idx&8)?palette[light][GRASS][idx&7]:pal[idx];
-                v->stats.shaded++;
+                if (idx!=255) {
+                    v->depth[at]=(uint16_t)depth;
+                    v->pixels[at]=(idx&8)?palette[light][GRASS][idx&7]:pal[idx];
+                    v->stats.shaded++;
+                }
             }
             z+=dz; tx+=sx; ty+=sy;
         }
@@ -256,12 +300,14 @@ static void polygon(View *v,Vertex *p,int n,int mat,int light)
     }
 }
 
-static void face(View *v,const Quad *q)
+static void face(View *v,const Quad *q,int shade)
 {
     int d=q->axis, a=d==2?0:d+1, b=d==0?2:d-1;
     int mat=q->material&~UPPER_STRIP;
     bool half_top=mat==SLAB && d==1 && q->sign>0;
-    if ((v->eye[d]-q->start[d]+(half_top?.5f:0.f))*q->sign<=0) return;
+    float offset=half_top?-.5f:0;
+    if (mat==TORCH) offset=d==1?(q->sign>0?-.25f:0):-.375f*q->sign;
+    if ((v->eye[d]-q->start[d]-offset)*q->sign<=0) return;
     float p[3];
     for (int i=0;i<3;i++) p[i]=q->start[i]-v->eye[i];
     // A sphere centered on the face bounds the rectangle. Use a conservative
@@ -282,13 +328,21 @@ static void face(View *v,const Quad *q)
     unsigned outside=31;
     float half=v->width*.5f/FOCUS;
     float du=q->du,dv=q->dv;
-    if (half_top) p[1]-=.5f;
+    p[d]+=offset;
+    float au=0,bv=0;
+    if (mat==TORCH) {
+        Shape shape=shape_of(mat);
+        float inset=shape.inset/16.f;
+        au=a==1?0:inset; bv=b==1?0:inset;
+        du=a==1?block_height(mat):1-2*inset;
+        dv=b==1?block_height(mat):1-2*inset;
+    }
     if (d!=1 && (mat==SLAB || (q->material&UPPER_STRIP))) {
         if (a==1) du=.5f;
         else dv=.5f;
     }
     for (int i=0;i<4;i++) {
-        float u=(i==1 || i==2)?du:0, w=(i>=2)?dv:0;
+        float u=au+((i==1 || i==2)?du:0), w=bv+((i>=2)?dv:0);
         if (q->material&UPPER_STRIP) { if (a==1) u+=.5f; else w+=.5f; }
         p[a]=q->start[a]-v->eye[a]+u;
         p[b]=q->start[b]-v->eye[b]+w;
@@ -304,11 +358,16 @@ static void face(View *v,const Quad *q)
     int n=near?clip(raw,clipped):4;
     if (n<3) return;
     v->stats.submitted++;
-    if (mat==SLAB) mat=BRICK;
+    if (mat==SLAB || mat==DOUBLE_SLAB) mat=BRICK;
     if (mat==GRASS && d!=1) mat=SIDE_GRASS;
     if (d==1 && mat==LOG) mat=LOG_END;
     if (d==1 && mat==GRASS && q->sign<0) mat=EARTH;
     int light=d==1?(q->sign>0?3:0):(d==0?2:1);
+    int torch=shade>>1;
+    int bank=shade&1;
+    if (torch && (bank || (unsigned)(torch*52+47)>sun)) bank=1+torch;
+    if (!bank && z0>19.f) bank=z0>27.f?7:6;
+    light+=bank*4;
     polygon(v,near?clipped:raw,n,mat,light);
 }
 
@@ -363,7 +422,7 @@ Stats render(const World *world,Camera camera,int width,uint16_t *color,uint16_t
     }
     for (int j=0;j<count;j++) {
         const Group *g=&world->group[order[j]];
-        for (unsigned i=g->first;i<g->first+g->count;i++) face(&v,&world->faces[i]);
+        for (unsigned i=g->first;i<g->first+g->count;i++) face(&v,&world->faces[i],world->shade[i]);
     }
     return v.stats;
 }
@@ -418,7 +477,9 @@ void target_face(Camera c,int width,uint16_t *pixels,const uint16_t *depth,
     int a=(d+1)%3,b=(d+2)%3;
     float sy=sinf(c.yaw),cy=cosf(c.yaw),sp=sinf(c.pitch),cp=cosf(c.pitch);
     float p[]={cell[0]-c.x,cell[1]-c.y,cell[2]-c.z};
-    if (normal[d]>0) p[d]+=d==1?block_height(material):1.f;
+    float inset=shape_of(material).inset/16.f;
+    p[0]+=inset; p[2]+=inset;
+    if (normal[d]>0) p[d]+=d==1?block_height(material):1-2*inset;
     static const uint8_t uv[][2]={
         {0,0},{16,0},{16,16},{0,16},
         {8,8},{6,6},{7,4},{4,1},{10,9},{13,8},{15,10},{7,11},{4,13},{8,15},{12,4}
@@ -432,6 +493,10 @@ void target_face(Camera c,int width,uint16_t *pixels,const uint16_t *depth,
         float q[]={p[0],p[1],p[2]};
         q[a]+=(uv[i][0]+.25f)/16.5f;
         q[b]+=(uv[i][1]+.25f)/16.5f;
+        if (inset) {
+            q[0]=p[0]+(q[0]-p[0])*(1-2*inset);
+            q[2]=p[2]+(q[2]-p[2])*(1-2*inset);
+        }
         if (d!=1) q[1]=p[1]+(q[1]-p[1])*block_height(material);
         float h=q[0]*sy+q[2]*cy;
         points[i]=(Vertex){q[0]*cy-q[2]*sy,q[1]*cp-h*sp,q[1]*sp+h*cp,0,0};
@@ -445,17 +510,23 @@ void target_face(Camera c,int width,uint16_t *pixels,const uint16_t *depth,
 static uint16_t sample_tile(int mat,int light,int u,int v)
 {
     unsigned idx=tiles[mat][(v&15)*16+(u&15)];
+    if (idx==255) idx=2;
     return palette[light][(idx&8)?GRASS:mat][idx&7];
 }
 
 void held_block(uint16_t *pixels,int width,unsigned material,float swing)
 {
     if (!material || material>=MAT_COUNT) return;
-    int mat=material==SLAB?BRICK:(int)material;
+    int mat=(material==SLAB || material==DOUBLE_SLAB)?BRICK:(int)material;
     int side=mat==GRASS?SIDE_GRASS:mat;
     int top=mat==LOG?LOG_END:mat;
     int height=material==SLAB?6:12;
     int x0=width-17-(int)(12*swing),y0=87-(int)(9*swing);
+    if (material==TORCH) {
+        for (int y=0;y<18;y++) for (int x=-2;x<2;x++)
+            pixels[(y0+y-3)*width+x0+x]=sample_tile(TORCH,23,x,11-y*2/3);
+        return;
+    }
     for (int x=-12;x<12;x++) {
         int slope=(x<0?-1-x:x)/2;
         for (int y=slope-6;y<6-slope;y++) {
@@ -477,7 +548,7 @@ void fragments(Camera c,int width,uint16_t *pixels,const uint16_t *depth,Debris 
     static const int8_t velocity[6][3]={
         {-5,5,-2},{2,3,6},{-3,2,4},{4,6,-4},{6,2,1},{-2,7,-5}
     };
-    int mat=burst.material==SLAB?BRICK:(int)burst.material;
+    int mat=(burst.material==SLAB || burst.material==DOUBLE_SLAB)?BRICK:(int)burst.material;
     float sy=sinf(c.yaw),cy=cosf(c.yaw),sp=sinf(c.pitch),cp=cosf(c.pitch);
     float t=burst.age;
     for (int i=0;i<6;i++) {

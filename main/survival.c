@@ -8,16 +8,17 @@ const Item items[ITEM_COUNT]={
     [FRUIT]={"BERRY",0xf26e,STACK}, [MEAL]={"JAM",0xf9f7,STACK},
     [BAR]={"INGOT",0xfd6c,STACK}, [WOOD_PICK]={"WOOD PICK",0xce0b,18},
     [STONE_PICK]={"STONE PICK",0xc65a,48}, [METAL_PICK]={"COPPER PICK",0x4ed8,96},
-    [KILN]={"KILN",0xfba7,1}
+    [KILN]={"KILN",0xfba7,1}, [TORCH_ITEM]={"TORCH",0xffa3,STACK}
 };
 const char *const notices[]={"","NEED MATERIAL","STACK FULL","NEED PICK","NO TARGET",
                               "BLOCKED","KILN BUSY","SAVE ERROR","FULL ENERGY","CANNOT USE","PLACE OR APPROACH KILN","RESPAWN"};
-const uint8_t hotbar[BAR_SIZE]={EARTH,SAND,LOG,ROCK,BRICK,KILN};
+const uint8_t hotbar[BAR_SIZE]={EARTH,SAND,LOG,ROCK,BRICK,KILN,TORCH_ITEM};
 static const uint8_t bag_ids[]={EARTH,SAND,LOG,ROCK,BRICK,COPPER,BAR,FRUIT,MEAL,
-                                 WOOD_PICK,STONE_PICK,METAL_PICK,KILN};
+                                 WOOD_PICK,STONE_PICK,METAL_PICK,KILN,TORCH_ITEM};
 static const Recipe craft[]={
     {WOOD_PICK,18,LOG,2,0,0}, {STONE_PICK,48,ROCK,3,LOG,1},
-    {KILN,1,ROCK,5,EARTH,2}, {METAL_PICK,96,BAR,3,LOG,1}
+    {KILN,1,ROCK,5,EARTH,2}, {METAL_PICK,96,BAR,3,LOG,1},
+    {TORCH_ITEM,4,LOG,1,FRUIT,1}
 };
 static const Recipe fire[]={
     {BRICK,3,EARTH,2,LOG,1}, {BAR,1,COPPER,1,LOG,1}, {MEAL,1,FRUIT,2,LOG,1}
@@ -100,9 +101,12 @@ int pack_action(Pack *p,Menu m)
 
 int pack_edit(Pack *p,unsigned mat,bool place)
 {
-    if (mat==SLAB) mat=BRICK;
+    int quantity=mat==DOUBLE_SLAB?2:1;
+    if (mat==DOUBLE_SLAB && place) return UNUSABLE;
+    if (mat==SLAB || mat==DOUBLE_SLAB) mat=BRICK;
+    if (mat==TORCH) mat=TORCH_ITEM;
     if (place) {
-        for (int i=0;i<BAR_SIZE-1;i++) if (hotbar[i]==mat) {
+        for (int i=0;i<BAR_SIZE;i++) if (hotbar[i]==mat && mat!=KILN) {
             if (!p->qty[mat]) return NEED;
             p->qty[mat]--;
             return OKAY;
@@ -113,7 +117,7 @@ int pack_edit(Pack *p,unsigned mat,bool place)
     switch (mat) {
     case GRASS: case SNOW: drop=EARTH; break;
     case PINE: case GOLD: drop=FRUIT; break;
-    case EARTH: case SAND: case BRICK: case LOG: break;
+    case EARTH: case SAND: case BRICK: case LOG: case TORCH_ITEM: break;
     case ROCK: case COPPER:
         for (int i=mat==ROCK?WOOD_PICK:STONE_PICK;i<=METAL_PICK;i++)
             if (p->qty[i]) { tool=i; break; }
@@ -121,7 +125,7 @@ int pack_edit(Pack *p,unsigned mat,bool place)
         break;
     default: return UNUSABLE;
     }
-    if (add(p,drop,1)) return FULL;
+    if (add(p,drop,quantity)) return FULL;
     if (tool) p->qty[tool]--;
     if (++p->effort==6) {
         p->effort=0;
@@ -165,7 +169,7 @@ int pickup_index(const Survival *s,const Player *p,int x,int y,int z)
 {
     for (int i=0;i<MAX_DROPS;i++) {
         int id=s->drops[i].mat;
-        if (id && s->pack.qty[id]<items[id].limit && nearby(s->drops+i,p,x,y,z,2.25f)) return i;
+        if (id && s->pack.qty[id]+s->amounts[i]<=items[id].limit && nearby(s->drops+i,p,x,y,z,2.25f)) return i;
     }
     return -1;
 }
@@ -185,4 +189,26 @@ bool fall_damage(Vitals *life,float distance)
     if (damage<=0) return false;
     life->hp=damage>=life->hp?0:life->hp-damage;
     return true;
+}
+
+static const uint8_t choices[]={GRASS,EARTH,SAND,SNOW,ROCK,COPPER,LOG,PINE,GOLD,
+                                BRICK,SLAB,FURNACE,TORCH};
+
+int build_count(void) { return LEN(choices); }
+int build_choice(int row) { return (unsigned)row<LEN(choices)?choices[row]:AIR; }
+
+void build_defaults(BuildBar *bar)
+{
+    *bar=(BuildBar){{BRICK,LOG,ROCK,GRASS,SLAB,TORCH,PINE},0};
+}
+
+bool build_assign(BuildBar *bar,int block)
+{
+    if (block==DOUBLE_SLAB) block=SLAB;
+    if (bar->slot>=BAR_SIZE) return false;
+    for (int i=0;i<LEN(choices);i++) if (choices[i]==block) {
+        bar->blocks[bar->slot]=block;
+        return true;
+    }
+    return false;
 }
