@@ -1,5 +1,7 @@
 # P5.5 · ClassiCube 交互与帧率计划
 
+本页保留 P5.5 历史决策。后续进度见 [ClassiCube 实施清单](classicube-checklist.md)。
+
 基于 [P5](https://github.com/Elrori/esp32-mc/tree/95534876dc408fb3f4fa7f31080826d0b73c4608) 对照 ClassiCube 的 [25a9f75](https://github.com/ClassiCube/ClassiCube/tree/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src)。只对照行为，沿用本项目 C 软件渲染器、按键和独立生存规则。
 
 ## 目标与取舍

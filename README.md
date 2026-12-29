@@ -2,15 +2,23 @@
 
 [![build](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml/badge.svg)](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml)
 
-面向 ESP32-S3 N16R8 掌机的开源体素探索游戏。当前为 **P5.5 方块交互与渲染优化**，延续 384 格世界高度。开机自动飞越河谷。按住 **A 再按 Start** 进入生存，按住 **B 再按 Start** 进入自由建造。两个模式各自存档。
+面向 ESP32-S3 N16R8 掌机的开源体素探索游戏。当前为 **P6 半砖、自动上阶与手持反馈**，延续 384 格世界高度。开机自动飞越河谷。按住 **A 再按 Start** 进入生存，按住 **B 再按 Start** 进入自由建造。两个模式各自存档。
 
-[ClassiCube 差异与取舍](docs/classicube-plan.md) · [生存开局、配方和存档](docs/survival.md) · [SD 材质包导入](docs/atlas.md) · [调研备忘](docs/esp-mc-research.md) · [构建与固件下载](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml) · [上板记录表](docs/bench.md)
+[ClassiCube 实施清单](docs/classicube-checklist.md) · [P5.5 取舍](docs/classicube-plan.md) · [生存开局、配方和存档](docs/survival.md) · [SD 材质包导入](docs/atlas.md) · [调研备忘](docs/esp-mc-research.md) · [构建与固件下载](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml) · [上板记录表](docs/bench.md)
 
 ## SD 材质包
 
 [下载离线转换网页](https://github.com/Elrori/esp32-mc/raw/refs/heads/main/tools/atlas.html) 到电脑，打开后选择 16 列 terrain.png，预览并导出 **TERRAIN.MCP**。把文件放在 FAT32 卡根目录，插卡开机即可。也可用 [Python 转换器](tools/atlas.py) 直接处理 ZIP。无需重刷，缺少或损坏的材质包会回退。详见[格式与操作](docs/atlas.md)。
 
 **升级前备份 SV4。** P5 能读取 P4 记录，写入新记录后旧固件不能继续写这个生存档。
+
+## P6 操作预览
+
+![方屏半砖与横屏手持砖块](docs/slabs.png)
+
+主机在河谷桥面布置半砖及整砖，左为半砖预览，右为采掘过程。为展示效果使用固定背包与视角，省略部分状态条。
+
+选中砖块后，**按住 B 再按 R** 放置下半砖，单按 R 放置整砖。生存模式每次消耗一块砖，拆除半砖回收一块砖。可直接从平地走上半砖，再走上整砖。头顶受阻时需绕行。暂不支持在同一格叠放两块半砖。升级前备份 MC2 和 SV4，含半砖的记录无法由 P5.5 读取。
 
 ## P5.5 交互预览
 
@@ -26,12 +34,15 @@
 
 ## 选择固件
 
-在 Actions 的成功构建里下载对应的 Artifact 并解压。不需要联网或外部资源包。无 SD 卡时探索模式仅在本次开机期间保留修改。跳过名为 ci-only-sd-test-do-not-flash 的自动化测试包。两个版本均为独立 ESP-IDF 工程生成的固件。
+在 Actions 的成功构建里下载对应的 Artifact 并解压。不需要联网或外部资源包。无 SD 卡时探索模式仅在本次开机期间保留修改。跳过以 ci-only-sd-test-do-not-flash 开头的自动化测试包。三个版本均为独立 ESP-IDF 工程生成的固件。
 
 | Artifact | 合并镜像 | 默认 LCD | 内部视口 |
 |---|---|---|---|
 | esp-mc-square | esp-mc-square.bin | 中景园 1.54 英寸 240×240，MADCTL 0x00，80 MHz | 120×120 |
-| esp-mc-landscape | esp-mc-landscape.bin | ST7789 240×320 横置，MADCTL 0x60，40 MHz | 160×120 |
+| esp-mc-landscape | esp-mc-landscape.bin | ST7789 240×320 横置，MADCTL 0x60，80 MHz | 160×120 |
+| esp-mc-landscape40 | esp-mc-landscape40.bin | ST7789 同方向，40 MHz 回退版 | 160×120 |
+
+横屏默认 SPI2 改为 80 MHz。实机请用 Menu 的色条和滚动棋盘检查错色、撕裂和闪烁。如显示异常可改刷同版 landscape40。SD 仍使用 SPI3。
 
 **刷写前备份原有整片 Flash 和存档。** 合并镜像从 0x0 写入，包含 bootloader、分区表和应用，会覆盖原有启动布局。不能直接安装为 LuaOS 应用、OTA 包或 Retro-Go 子分区。不要在未确认供电、排线、屏幕型号和引脚的设备上刷写。先用备用开发板验证。
 
@@ -57,6 +68,7 @@
 | A + Start | 生存模式或回到生存出生区 |
 | B + Start | 自由建造或回到建造出生区 |
 | 生存中 Select | 背包。左右切换 BAG、MAKE、FIRE，上下选条目，A 确认，B 或 Select 关闭 |
+| 砖块选中时 B + R | 放置下半砖 |
 | 生存中 B + A | 切换六格快捷栏 |
 | Start | 探索时返回演示，演示中按河谷 → 树林 → 洞穴 → 平地，回到自动飞行 |
 | Select | 自由建造切换悬浮与步行。演示中切换飞行与步行 |
@@ -85,22 +97,24 @@
 
 ## 模拟器
 
-Actions 的 emulator 作业使用 Linux x86_64 版 [esp-emu](https://github.com/espressif/esp-emulator) 运行同次构建的两个合并镜像。也可在本地执行下列命令。优先使用 PATH 中的 esp-emu，找不到时临时下载官方 v1.6.0 Linux x86_64 版，校验 SHA256SUMS。
+Actions 的 emulator 作业使用 Linux x86_64 版 [esp-emu](https://github.com/espressif/esp-emulator) 运行同次构建的三个合并镜像。也可在本地执行下列命令。优先使用 PATH 中的 esp-emu，找不到时临时下载官方 v1.6.0 Linux x86_64 版，校验 SHA256SUMS。
 
 ```sh
 bash tools/emu.sh build-square/esp-mc-square.bin
 bash tools/emu.sh build-landscape/esp-mc-landscape.bin
+bash tools/emu.sh build-landscape40/esp-mc-landscape40.bin
 ```
 
 默认只测自动飞行河谷开头三个约 5 秒窗口。统计固件时钟下已完成 DMA 的整帧数，要求候选面数和着色量非零。无外接面板模型，不校验实际颜色、撕裂和按键手感。用作回归参考，上板方法见 [测试说明](docs/bench.md)。
 
 ## 构建
 
-使用 ESP-IDF v5.4.2，在已导出 IDF 环境的终端进入项目根目录。两个构建目录各有独立的 sdkconfig。
+使用 ESP-IDF v5.4.2，在已导出 IDF 环境的终端进入项目根目录。三个构建目录各有独立的 sdkconfig。已有 build-landscape/sdkconfig 的用户应在 menuconfig 中核对 MC_LCD_MHZ，旧配置会保留原时钟。
 
 ```sh
 bash tools/build.sh square
 bash tools/build.sh landscape
+bash tools/build.sh landscape40
 ```
 
 需要适配相反的安装方向或排查花屏时，先生成对应配置，再打开菜单。以下以横屏为例。

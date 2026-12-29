@@ -1,0 +1,107 @@
+# ClassiCube 对照清单 · P6
+
+[参考源码 25a9f75](https://github.com/ClassiCube/ClassiCube/tree/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src) · [本轮实现 88e57a9](https://github.com/Elrori/esp32-mc/tree/88e57a985f4b560a5dfc6a9f291042324e3f13bd/main) · [P5.5 取舍与基线](classicube-plan.md) · [逐窗数据](esp-emu.csv)
+
+按玩家能感受到的行为分项跟踪。范围包括单机、显示、资源、世界模拟、音频和多人能力。平台移植、底层库和每条协议扩展不逐个计数。ClassiCube 本身定位为经典建造客户端。饥饿、合成、熔炉、生存掉落等独立规则另见[生存指南](survival.md)。
+
+**维护约定**　保留编号，改状态时同时更新证据、剩余差异和验收条件。完成表示表中限定行为已实现，不表示数值或源码完全相同。部分表示已有可用子集。待做表示尚未实现。暂缓表示有明确的性能或依赖取舍。范围外表示暂不作为本掌机的目标。各项工作量不同，不将数量换算成整体完成率。
+
+## M　移动与相机
+
+参照 [EntityComponents.c](https://github.com/ClassiCube/ClassiCube/blob/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src/EntityComponents.c)、[Physics.c](https://github.com/ClassiCube/ClassiCube/blob/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src/Physics.c)、[Camera.c](https://github.com/ClassiCube/ClassiCube/blob/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src/Camera.c)。本地 [player.c](../main/player.c)、[app.c](../main/app.c)、[player 测试](../tests/player.c)、[半砖测试](../tests/slab.c)。
+
+| 编号 | 状态 | 行为 | 当前实现或下一项验收 |
+|---|---|---|---|
+| M01 | 完成 | 第一人称移动 | 十字键转向与前后，B 组合平移及俯仰，斜向限速 |
+| M02 | 完成 | 跳跃和重力 | 固定 20 Hz，测试跳跃高度、落地及空中二次起跳限制 |
+| M03 | 完成 | 整块碰撞 | 分轴 AABB、滑墙、高速下落防穿透 |
+| M04 | 完成 | 半格上阶 | P6 地面走入下半砖和从半砖登上整砖，低顶、整墙阻挡 |
+| M05 | 部分 | 非完整形状 | 支持下半砖。更多高度、窄柱、多碰撞盒待做 |
+| M06 | 部分 | 液体移动 | 河谷水域有阻力、上浮与下沉。缺岩浆、岸边跃出和生存水域 |
+| M07 | 部分 | 飞行 | 演示可自由飞行，建造悬浮保留碰撞。未开放速度和穿墙设置 |
+| M08 | 待做 | 地面摩擦 | 以停步距离验证冰面和普通地面差异 |
+| M09 | 待做 | 步行视角起伏 | 应有关闭选项，不能让射线偏离准星 |
+| M10 | 暂缓 | 第三人称与缩放 | 先有玩家模型、相机防穿墙和可用按键组合 |
+| M11 | 部分 | 出生与回位 | 出生时避障，P6 识别半格地面。缺自定义回位点及退出位置 |
+
+## I　选取、建造、快捷栏与反馈
+
+参照 [Picking.c](https://github.com/ClassiCube/ClassiCube/blob/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src/Picking.c)、[InputHandler.c](https://github.com/ClassiCube/ClassiCube/blob/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src/InputHandler.c)、[Inventory.c](https://github.com/ClassiCube/ClassiCube/blob/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src/Inventory.c)、[HeldBlockRenderer.c](https://github.com/ClassiCube/ClassiCube/blob/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src/HeldBlockRenderer.c)、[Particle.c](https://github.com/ClassiCube/ClassiCube/blob/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src/Particle.c)。本地 [render.c](../main/render.c)、[bag.c](../main/bag.c)、[反馈测试](../tests/feedback.c)。
+
+| 编号 | 状态 | 行为 | 当前实现或下一项验收 |
+|---|---|---|---|
+| I01 | 完成 | 射线拾取 | 5 格 DDA，P6 空半格穿透、半格顶面距离和面法线 |
+| I02 | 完成 | 相邻面放置 | 检查目标空间、玩家碰撞、世界边界，失败不换网格 |
+| I03 | 部分 | 连续输入 | 生存按住 L 采掘。自由建造和放置按次触发，尚无可调连放 |
+| I04 | 部分 | 选中框 | 仅画命中面，深度遮挡、近裁剪及十段采掘裂纹。沙雪用深色框 |
+| I05 | 部分 | 手持块与挥动 | P6 使用当前材质画小型等轴方块，采掘与放置摆动。缺空手模型、切换过渡 |
+| I06 | 部分 | 破坏粒子 | P6 成功后最多六片、持续约 0.32 秒，带深度遮挡。缺碰地与多批并存 |
+| I07 | 部分 | 快捷栏 | 生存六格固定，建造三种材料加半砖变体。缺自选映射和换行 |
+| I08 | 待做 | 取样选块 | 自由建造对准已有方块选为手持物，不改变生存库存 |
+| I09 | 待做 | 创造物品页 | 分类选择、替换快捷栏和保存布局 |
+| I10 | 待做 | 实体命中保护 | 实体存在后测试放置不包住其他实体 |
+| I11 | 待做 | 半砖合并 | 第二块合为双半砖，必须定义库存回收与日志原子性。当前为独立格子 |
+
+## R　渲染、材质与环境
+
+参照 [Builder.c](https://github.com/ClassiCube/ClassiCube/blob/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src/Builder.c)、[MapRenderer.c](https://github.com/ClassiCube/ClassiCube/blob/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src/MapRenderer.c)、[Lighting.c](https://github.com/ClassiCube/ClassiCube/blob/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src/Lighting.c)、[FancyLighting.c](https://github.com/ClassiCube/ClassiCube/blob/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src/FancyLighting.c)、[EnvRenderer.c](https://github.com/ClassiCube/ClassiCube/blob/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src/EnvRenderer.c)、[TexturePack.c](https://github.com/ClassiCube/ClassiCube/blob/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src/TexturePack.c)。本地 [world.c](../main/world.c)、[render.c](../main/render.c)、[转换器](atlas.md)、[渲染测试](../tests/renderer.c)。
+
+| 编号 | 状态 | 行为 | 当前实现或下一项验收 |
+|---|---|---|---|
+| R01 | 完成 | 分区网格 | 16³ 分区，遮挡剔除、矩形合并、边界编辑增量重建 |
+| R02 | 完成 | 可见性 | 背面和视锥剔除、近面裁剪、从近到远排序和倒深度测试 |
+| R03 | 完成 | 透视纹理 | 分段校正、RGB565、双屏 2 倍输出 |
+| R04 | 完成 | 半砖接缝 | P6 保留相邻整块上半侧面，顶面和选中面一致，不纵向合并不连续侧面 |
+| R05 | 部分 | 方块外观 | 草顶侧分离、木头端面。半砖沿用砖纹。更多方块与自定义模型待做 |
+| R06 | 部分 | 材质包 | SD 启动载入，PNG 或 ZIP 预转换。缺运行中切换、动画和界面材质 |
+| R07 | 完成 | 朝向明暗 | 四级调色板和全局昼夜系数。此项仅覆盖面方向 |
+| R08 | 待做 | 天光遮挡 | 列高缓存与跨分区更新，屋顶下变暗、拆除恢复 |
+| R09 | 待做 | 方块光源 | 先验证单光源放置、移除、跨界更新，限制每帧更新预算 |
+| R10 | 暂缓 | 平滑光照 | 评估额外顶点色与合并面拆分，测密林和洞穴后再决定 |
+| R11 | 待做 | 远景雾 | 先试深度分档查表，检查分区切换时的跳变 |
+| R12 | 部分 | 天空与天体 | 天空渐变，昼夜切换亮度与天体颜色。缺运动轨迹、云层 |
+| R13 | 待做 | 水面动画 | 先在低频更新材质索引，不逐像素运算 |
+| R14 | 暂缓 | 半透明水与玻璃 | 当前不透明，需独立透明面顺序及过绘预算 |
+| R15 | 待做 | 树叶镂空 | 需增加透明索引且透明像素不写深度，同时补可见背面 |
+| R16 | 暂缓 | 雨雪与天气粒子 | 依赖天空遮挡和粒子池，保留关闭选项 |
+| R17 | 待做 | 视距设置 | 近中远档并验证切换后物理和射线一致 |
+
+## W　方块模拟、生成与世界文件
+
+参照 [Block.c](https://github.com/ClassiCube/ClassiCube/blob/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src/Block.c)、[BlockPhysics.c](https://github.com/ClassiCube/ClassiCube/blob/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src/BlockPhysics.c)、[Generator.c](https://github.com/ClassiCube/ClassiCube/blob/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src/Generator.c)、[Formats.c](https://github.com/ClassiCube/ClassiCube/blob/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src/Formats.c)。本地 [frontier.c](../main/frontier.c)、[高度与分区](height.md)、[存档测试](../tests/height.c)。
+
+| 编号 | 状态 | 行为 | 当前实现或下一项验收 |
+|---|---|---|---|
+| W01 | 部分 | 地形生成 | 确定性种子、树、洞穴、铜矿、演示河谷。缺可配置地形及种子水域 |
+| W02 | 完成 | 本地建造持久化 | 本项目独立 MC1 只读、MC2 和 SV4 日志，验证重放与坏尾处理 |
+| W03 | 部分 | 世界管理 | 默认种子与分区流送，缺存档选择、改名、快照压缩和编辑上限回收 |
+| W04 | 待做 | 方块注册与属性 | 分离材质、方块、物品编号，扩展 4 位局部编码与存档 |
+| W05 | 待做 | 重力块 | 沙与砾石下落，测试跨界、卸载与多格事务 |
+| W06 | 待做 | 水与岩浆更新 | 限量邻居队列，测试流动、接触和停止条件 |
+| W07 | 待做 | 植物变化 | 草土变化、树苗、光照条件、周期更新 |
+| W08 | 暂缓 | 爆炸与连锁反应 | 先支持多格事务和批量网格重建 |
+| W09 | 暂缓 | 外部世界导入导出 | 暂无 .cw 等格式兼容，后续优先离线转换 |
+
+## U　声音、菜单、扩展与联网
+
+参照 [Audio.c](https://github.com/ClassiCube/ClassiCube/blob/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src/Audio.c)、[Menus.c](https://github.com/ClassiCube/ClassiCube/blob/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src/Menus.c)、[Model.c](https://github.com/ClassiCube/ClassiCube/blob/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src/Model.c)、[Protocol.c](https://github.com/ClassiCube/ClassiCube/blob/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src/Protocol.c)。本地 [GPIO 与控制](../README.md)、[构建选项](../main/Kconfig.projbuild)。
+
+| 编号 | 状态 | 行为 | 当前实现或下一项验收 |
+|---|---|---|---|
+| U01 | 部分 | HUD 与菜单 | 准星、背包、状态条、海拔。缺开始菜单、暂停设置及语言切换 |
+| U02 | 部分 | 输入与设置 | GPIO 消抖、组合键、编译设置。缺按键重映射、灵敏度配置及持久化 |
+| U03 | 待做 | 脚步和交互音效 | 按接触材质选音效，测试并发 DMA 和音量 |
+| U04 | 暂缓 | 背景音乐 | 先测 SD 读取与存档并发开销 |
+| U05 | 待做 | 实体模型与动作 | 先做单个通用实体的遮挡、朝向、动画和碰撞，再扩展生存生物 |
+| U06 | 暂缓 | 多人连接与同步 | 尚无联机、远端角色、聊天或地图传输，单机先行 |
+| U07 | 范围外 | 桌面启动器、账号、更新器 | 掌机使用独立固件与离线资源 |
+| U08 | 范围外 | 桌面插件与完整协议扩展 | 不以二进制插件或协议兼容为验收标准 |
+| U09 | 范围外 | 多平台图形及窗口后端 | 保留 ESP32-S3 软件渲染和主机测试 |
+
+## 后续顺序
+
+1. **P6 后续**　I11 双半砖、M05 形状表和 W04 编码扩展一起设计。I08 自由建造取样、M08 摩擦力单独测试。
+2. **P7 先测光照**　R08 列天光、R09 有限光源、R11 雾效分别开关做对照。先取得树林、洞穴、连续编辑和真机数据再决定默认组合。
+3. **长期世界**　W03 的压缩归档和多格事务先于 W05–W08。后续另跟踪生存配方、独立物品栈和实体规则。
+
+每次升级保留相同视口与路线，比较每个窗口的 DMA 帧率和 P95。目标是每窗大于 24 FPS，P95 小于 41.67 ms。河谷和出生点的模拟器数据只对这些场景有效。
