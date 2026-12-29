@@ -2,9 +2,9 @@
 
 [![build](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml/badge.svg)](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml)
 
-面向 ESP32-S3 N16R8 掌机的开源体素探索游戏。当前是 **P3.5 三维区块与 384 格世界**。开机先检查屏幕，随后自动飞越河谷。按住 **B 再按 Start** 进入种子世界。按 Select 切换步行和悬浮，左上角显示脚下的世界高度。单按 Start 切换原有演示地形。
+面向 ESP32-S3 N16R8 掌机的开源体素探索游戏。当前为 **P4 生存首版**，延续 384 格世界高度。开机自动飞越河谷。按住 **A 再按 Start** 进入生存，按住 **B 再按 Start** 进入自由建造。两个模式各自存档。
 
-[调研备忘](docs/esp-mc-research.md) · [构建与固件下载](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml) · [上板记录表](docs/bench.md)
+[生存开局、配方和存档](docs/survival.md) · [可选地形图集导入](docs/atlas.md) · [调研备忘](docs/esp-mc-research.md) · [构建与固件下载](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml) · [上板记录表](docs/bench.md)
 
 ## 画面
 
@@ -42,19 +42,26 @@
 | 按键 | 功能 |
 |---|---|
 | Menu | 三维 → 静态四角及色条 → 滚动棋盘 → 三维 |
-| B + Start | 进入种子世界或回到出生区 |
+| A + Start | 生存模式或回到生存出生区 |
+| B + Start | 自由建造或回到建造出生区 |
+| 生存中 Select | 背包。左右切换 BAG、MAKE、FIRE，上下选条目，A 确认，B 或 Select 关闭 |
+| 生存中 B + A | 切换五格快捷栏 |
 | Start | 探索时返回演示，演示中按河谷 → 树林 → 洞穴 → 平地，回到自动飞行 |
-| Select | 探索模式切换悬浮与步行。演示中切换飞行与步行 |
+| Select | 自由建造切换悬浮与步行。演示中切换飞行与步行 |
 | 上 / 下 | 前进 / 后退 |
 | 左 / 右 | 左转 / 右转 |
 | L / R | 演示飞行抬头 / 低头，步行和探索悬浮拆除 / 放置 |
 | A / B | 飞行或悬浮上升 / 下降，步行跳跃 / 组合键 |
 
-自动飞行时方向键、肩键或 A/B 可接管相机，自由飞行可穿过地形。按 Select 在中央附近寻找安全落脚点。步行时按住 B 加上下调整俯仰，加左右平移，加 A 在砖块、木材和石头间切换。左下角色块提示当前材料。准星中心绿色表示射线命中，放置还要求目标为空且不会与玩家相交。每次按 L 或 R 只操作一次。Menu 切到屏幕测试时暂停步行。
+自动飞行时方向键、肩键或 A/B 可接管相机，自由飞行可穿过地形。按 Select 在中央附近寻找安全落脚点。步行时按住 B 加上下调整俯仰，加左右平移，自由建造和演示中加 A 在砖块、木材和石头间切换。左下角色块提示当前材料。准星中心绿色表示射线命中，放置还要求目标为空且不会与玩家相交。每次按 L 或 R 只操作一次。Menu 切到屏幕测试时暂停步行。
 
-**四个演示场景仅保留临时编辑**，切换地形会重置。当前为自由建造，资源无限，水面可穿过，无游泳或挖掘耗时。声音、USB 手柄、背包和生存逻辑待开发。
+**四个演示场景仅保留临时编辑**，切换地形会重置。自由建造资源无限。两种模式下水面均可穿过，暂无游泳和挖掘耗时。
 
-## 探索与存档
+## 生存与存档
+
+L 采集，R 放置。起步先采两份木头，按 Select 进入 MAKE 制作木镐。工具自动选用，采石后可以制作石镐和窑炉。BAG 食用浆果恢复体力，FIRE 消耗木头烧制，完成后按 A 领取。左上角 Y 旁绿点表示使用 SD 卡，青点表示仅在本次开机保留。生存存档为独立的 **000002db.SV4**，不覆盖旧的建造世界。详见[生存指南](docs/survival.md)。
+
+## 自由建造与存档
 
 [三维区块、存档兼容及测试](docs/height.md)
 
@@ -116,10 +123,11 @@ montage out/scene-*.ppm -geometry +2+2 -tile 2x4 docs/scenes.png
 - [渲染](main/render.c) 分区视锥剔除、近到远排序、背面剔除、近面裁剪、扫描线、16 位倒深度、分段透视纹理。水为不透明材质，光照按面方向分档。
 - [步行](main/player.c) 20 Hz 固定步长，分轴小步移动、重力、滑墙、跳跃。眼位 DDA 最远 5 格，底层保护。提交前用备用世界重建受影响的 16³ 分区并复制未变网格，失败保持原状态。
 - [探索](main/frontier.c) 世界 X/Z 坐标各为 −1,073,741,824 至 1,073,741,823，垂直方向 24 层分区。64×32×64 是当前可见和可交互的局部窗口。核 0 按需生成 16³ 分区，复用压缩缓存，按分区查询修改，重建备用窗口网格。核 1 继续绘制并在帧边界交换。单点编辑只重建受影响的分区。
+- [生存](main/survival.c) 物品表、采集等级、耐久、配方和体力。[背包](main/bag.c) 两种视口共用的像素菜单与快捷栏。
 - [任务](main/app.c) 核 1 渲染，核 0 显示和按键。PSRAM 装世界、网格和双颜色缓冲。内部内存装深度和两块 DMA 条带。队列转移缓冲所有权。
 - [显示](main/lcd.c) 一帧设置一次窗口，按 8 行交替提交。每条 DMA 完成才能重用缓冲。全屏输出不跳行。
 - [测试](docs/bench.md) 按每次 DMA 完成计时。目标是先验证 20 FPS，再考虑提高画质或帧率。
 
 ## 开源与参考
 
-本仓库新增实现及程序化贴图采用 [MIT](LICENSE)。[ClassiCube](https://github.com/ClassiCube/ClassiCube) 和 [Mineclonia](https://content.luanti.org/packages/ryvnf/mineclonia/) 为技术调研参考。当前固件未引入它们的代码、商业游戏贴图或外部资源包。第三方工具和 ESP-IDF 各自遵循其原许可。
+本仓库新增实现及程序化贴图采用 [MIT](LICENSE)。[ClassiCube](https://github.com/ClassiCube/ClassiCube) 和 [Mineclonia](https://content.luanti.org/packages/ryvnf/mineclonia/) 为技术调研参考。默认固件未引入它们的代码、商业游戏贴图或外部资源包。第三方工具和 ESP-IDF 各自遵循其原许可。

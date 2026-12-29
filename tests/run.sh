@@ -19,3 +19,6 @@ gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c tes
 (cd "$fixture" && "$root/out/test-height")
 gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c main/bag.c tests/survival.c -lm -o out/test-survival
 (cd "$fixture" && "$root/out/test-survival")
+gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c tests/field.c -lm -o out/test-field
+mkdir "$fixture/field"
+(cd "$fixture" && "$root/out/test-field")
