@@ -2,15 +2,21 @@
 
 [![build](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml/badge.svg)](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml)
 
-面向 ESP32-S3 N16R8 掌机的开源体素探索游戏。当前为 **P5 生存与 SD 材质包**，延续 384 格世界高度。开机自动飞越河谷。按住 **A 再按 Start** 进入生存，按住 **B 再按 Start** 进入自由建造。两个模式各自存档。
+面向 ESP32-S3 N16R8 掌机的开源体素探索游戏。当前为 **P5.5 方块交互与渲染优化**，延续 384 格世界高度。开机自动飞越河谷。按住 **A 再按 Start** 进入生存，按住 **B 再按 Start** 进入自由建造。两个模式各自存档。
 
-[生存开局、配方和存档](docs/survival.md) · [SD 材质包导入](docs/atlas.md) · [调研备忘](docs/esp-mc-research.md) · [构建与固件下载](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml) · [上板记录表](docs/bench.md)
+[ClassiCube 差异与取舍](docs/classicube-plan.md) · [生存开局、配方和存档](docs/survival.md) · [SD 材质包导入](docs/atlas.md) · [调研备忘](docs/esp-mc-research.md) · [构建与固件下载](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml) · [上板记录表](docs/bench.md)
 
 ## SD 材质包
 
 [下载离线转换网页](https://github.com/Elrori/esp32-mc/raw/refs/heads/main/tools/atlas.html) 到电脑，打开后选择 16 列 terrain.png，预览并导出 **TERRAIN.MCP**。把文件放在 FAT32 卡根目录，插卡开机即可。也可用 [Python 转换器](tools/atlas.py) 直接处理 ZIP。无需重刷，缺少或损坏的材质包会回退。详见[格式与操作](docs/atlas.md)。
 
 **升级前备份 SV4。** P5 能读取 P4 记录，写入新记录后旧固件不能继续写这个生存档。
+
+## P5.5 交互预览
+
+![方屏沙地选中面与横屏树干采掘裂纹](docs/feedback.png)
+
+主机渲染，省略部分状态条。esp-emu 河谷三个窗口方屏 40.08–46.75 FPS，横屏 31.94–32.16 FPS。详见[取舍与测试范围](docs/classicube-plan.md)。
 
 ## 画面
 
@@ -59,9 +65,9 @@
 | L / R | 演示飞行抬头 / 低头，步行和探索悬浮拆除 / 放置 |
 | A / B | 飞行或悬浮上升 / 下降，步行跳跃 / 组合键 |
 
-自动飞行时方向键、肩键或 A/B 可接管相机，自由飞行可穿过地形。按 Select 在中央附近寻找安全落脚点。步行时按住 B 加上下调整俯仰，加左右平移，自由建造和演示中加 A 在砖块、木材和石头间切换。左下角色块提示当前材料。准星中心绿色表示射线命中，放置还要求目标为空且不会与玩家相交。自由建造每次按 L 或 R 操作一次。生存中长按 L 连续采掘，准星下方显示进度。Menu 切到屏幕测试时暂停步行。
+自动飞行时方向键、肩键或 A/B 可接管相机，自由飞行可穿过地形。按 Select 在中央附近寻找安全落脚点。步行时按住 B 加上下调整俯仰，加左右平移，自由建造和演示中加 A 在砖块、木材和石头间切换。左下角色块提示当前材料。准星中心绿色表示射线命中，细框标出实际命中的一面，放置还要求目标为空且不会与玩家相交。自由建造每次按 L 或 R 操作一次。生存中长按 L 连续采掘，命中面逐段出现裂纹，准星下方显示进度。Menu 切到屏幕测试时暂停步行。
 
-**四个演示场景仅保留临时编辑**，切换地形会重置。自由建造资源无限。两种模式下水面均可穿过，暂无游泳。
+**四个演示场景仅保留临时编辑**，切换地形会重置。自由建造资源无限。在河谷演示中按 Select 步行进入水域，移动会减速，按住 A 上浮，松开后下沉。水面仍不透明。种子世界暂未加入水域生成。
 
 ## 生存与存档
 
@@ -132,7 +138,7 @@ montage out/scene-*.ppm -geometry +2+2 -tile 2x4 docs/scenes.png
 - [生存](main/survival.c) 物品表、采集等级、耐久、配方和体力。[背包](main/bag.c) 两种视口共用的像素菜单与快捷栏。
 - [任务](main/app.c) 核 1 渲染，核 0 显示和按键。PSRAM 装世界、网格和双颜色缓冲。内部内存装深度和两块 DMA 条带。队列转移缓冲所有权。
 - [显示](main/lcd.c) 一帧设置一次窗口，按 8 行交替提交。每条 DMA 完成才能重用缓冲。全屏输出不跳行。
-- [测试](docs/bench.md) 按每次 DMA 完成计时。目标是先验证 20 FPS，再考虑提高画质或帧率。
+- [测试](docs/bench.md) 按每次 DMA 完成计时。当前目标为两种面板的每个 5 秒采样窗口均超过 24 FPS，同时检查 P95 帧间隔。
 
 ## 开源与参考
 
