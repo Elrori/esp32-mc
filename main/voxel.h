@@ -1,0 +1,28 @@
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+enum { SX=64, SY=32, SZ=64, SECTION=16, MAX_QUADS=32768, VIEW_H=120, MAX_W=160 };
+enum Material { AIR, GRASS, EARTH, ROCK, SAND, LOG, PINE, GOLD, WATER, BRICK, SNOW, MAT_COUNT };
+enum Scene { VALLEY, FOREST, CAVERN, PLAIN, SCENES };
+typedef struct {
+    uint8_t start[3], axis, du, dv, material;
+    int8_t sign;
+} Quad;
+enum { MAX_GROUPS=(SX/SECTION)*(SY/SECTION)*(SZ/SECTION) };
+typedef struct { uint8_t center[3]; unsigned first,count; } Group;
+typedef struct {
+    unsigned groups;
+    Group group[MAX_GROUPS];
+    uint8_t block[SZ][SX][SY];
+    Quad faces[MAX_QUADS];
+    unsigned count, exposed;
+} World;
+typedef struct { float x,y,z,yaw,pitch; } Camera;
+typedef struct { unsigned submitted, shaded; } Stats;
+
+bool mesh_build(World *world);
+bool world_generate(World *world, int scene);
+Camera camera_path(int scene, float seconds);
+void textures_init(void);
+Stats render(const World *world, Camera camera, int width, uint16_t *color, uint16_t *depth);

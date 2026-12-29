@@ -9,6 +9,10 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 tools/esp-mc-probe.py
       - run: bash tests/run.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host-previews
+          path: out/*.ppm
   firmware:
     runs-on: ubuntu-latest
     strategy:
@@ -32,3 +36,11 @@ jobs:
             build-${{ matrix.panel }}/esp-mc.map
             build-${{ matrix.panel }}/sdkconfig
           if-no-files-found: error
+      - name: Check optional SD and alternate rotation code
+        if: matrix.panel == 'landscape'
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          printf 'CONFIG_MC_SD_PROBE=y\nCONFIG_MC_ROTATE_OTHER=y\n' > sdkconfig.probe
+          idf.py -B build-probe -D "SDKCONFIG=$PWD/build-probe/sdkconfig" -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.landscape;sdkconfig.probe' build
+          grep -qx CONFIG_MC_SD_PROBE=y build-probe/sdkconfig
