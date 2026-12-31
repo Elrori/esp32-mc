@@ -10,7 +10,16 @@ typedef struct {
     uint32_t stamp;
     uint8_t palette[16],bits,pages[8];
 } SectionEntry;
+enum { FLOW_WATER=1, FLOW_LAVA=2, FLOW_BATCH=24, FLOW_RESERVE=2048 };
 typedef struct {
+    // One bit per target, no heap allocations or duplicate queue entries.
+    uint32_t bits[2][SX*SZ];
+    unsigned count[2],cursor[2];
+    int ox,oz;
+    bool stopped;
+} Flow;
+typedef struct {
+    Flow flow;
     uint32_t seed,clock;
     unsigned count,legacy,records,hits,misses,used;
     Change log[2*MAX_CHANGES];

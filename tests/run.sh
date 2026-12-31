@@ -45,3 +45,7 @@ gcc "${flags[@]}" main/world.c main/player.c main/render.c main/survival.c main/
 out/test-strike
 gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c main/render.c main/bag.c tests/title.c -lm -o out/test-title
 out/test-title
+gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c main/render.c tests/flow.c -lm -o out/test-flow
+mkdir "$fixture/flow"
+(cd "$fixture/flow" && "$root/out/test-flow")
+python3 -B tools/compact_mc2.py "$fixture/flow/0000038e.MC2"

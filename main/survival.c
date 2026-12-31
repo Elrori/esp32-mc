@@ -211,7 +211,7 @@ bool fall_damage(Vitals *life,float distance)
 }
 
 static const uint8_t choices[]={GRASS,EARTH,SAND,SNOW,ROCK,COPPER,LOG,PINE,GOLD,
-                                BRICK,SLAB,FURNACE,TORCH,ICE};
+                                BRICK,SLAB,FURNACE,TORCH,ICE,WATER,LAVA};
 
 int build_count(void) { return LEN(choices); }
 int build_choice(int row) { return (unsigned)row<LEN(choices)?choices[row]:AIR; }

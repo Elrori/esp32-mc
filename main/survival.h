@@ -40,6 +40,10 @@ int pickup_index(const Survival *s,const Player *p,int x,int y,int z);
 unsigned sunlight(unsigned clock);
 bool fall_damage(Vitals *life,float distance);
 
+unsigned flow_pending(const Frontier *f);
+void flow_scan(Frontier *f,const World *w,int ox,int oz);
+int flow_step(Frontier *f,Survival *s,const World *src,World *dst,
+              const Player *player,unsigned due);
 bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory);
 int survival_action(Frontier *f,Survival *s,Menu m);
 int survival_edit(Frontier *f,Survival *s,const World *src,World *dst,

@@ -140,7 +140,7 @@ static void fly(Camera *c,unsigned keys,float dt)
     c->y=clamp(c->y+dt*5.f*((!!(keys&A))-(!!(keys&B))),1,SY-1);
 }
 
-enum { LOAD, SHIFT, CHANGE, ACTION, SAVE_BAR };
+enum { LOAD, SHIFT, CHANGE, ACTION, SAVE_BAR, SIMULATE };
 typedef struct {
     World *src,*dst;
     Player player;
@@ -153,7 +153,7 @@ typedef struct {
     Survival state;
     bool died;
     Menu menu;
-    unsigned changes;
+    unsigned changes,pending,due;
     int64_t started;
 } Request;
 static QueueHandle_t jobs,finished;
@@ -193,7 +193,11 @@ static void terrain(void *arg)
             EXIT_BUS();
             if (!valid) r.status=STORAGE;
         }
-        if (r.kind==SAVE_BAR) r.ok=r.status!=STORAGE;
+        if (r.kind==SIMULATE) {
+            int n=flow_step(f,r.survival?&game:NULL,r.src,r.dst,&r.player,r.due);
+            r.ok=n>0;
+            if (n<0) ESP_LOGW("flow","suspended at %u changes",f->count);
+        } else if (r.kind==SAVE_BAR) r.ok=r.status!=STORAGE;
         else if (r.survival && (r.kind==ACTION || r.kind==CHANGE)) {
             if (r.kind==ACTION && (r.menu.tab==FIRE || r.menu.tab==FINISH) &&
                 !nearby(&game.kiln,&r.player,r.ox,r.oy,r.oz,4.f)) r.status=NEAR_KILN;
@@ -205,7 +209,8 @@ static void terrain(void *arg)
         else
             r.ok=frontier_window(f,r.dst,r.ox+r.dx,r.oy+r.dy,r.oz+r.dz);
         if (r.survival) { r.pack=game.pack; r.state=game; }
-        r.failed=f->failed || f->count-f->legacy>=MAX_CHANGES || r.status==STORAGE;
+        r.pending=flow_pending(f);
+        r.failed=f->flow.stopped || f->failed || f->count-f->legacy>=MAX_CHANGES || r.status==STORAGE;
         if (r.kind==LOAD || r.kind==SHIFT)
             ESP_LOGI("cache","base_y=%d hits=%u generated=%u bytes=%u",
                      f->base_y,f->hits,f->misses,f->used*PAGE_SIZE);
@@ -322,6 +327,9 @@ static void draw(void *arg)
     float peak=0;
     bool hurt=false,dead=false;
     int64_t day_us=0,pick_after=0;
+    int64_t water_at=0,lava_at=0;
+    unsigned pending=0,buffered=0;
+    int burn=0;
     Menu menu={0};
     int slot=0,status=0;
     int64_t notice_end=0,cook_us=0;
@@ -362,11 +370,18 @@ static void draw(void *arg)
             if (job.kind==LOAD && !job.ok) {
                 failed=home=true; dead=false; exploring=walking=survival=false;
             }
+            if (job.kind==SIMULATE) {
+                pressed|=buffered;
+                buffered=0;
+            }
+            if (!(pending&FLOW_WATER) || job.kind==LOAD) water_at=now+250000;
+            if (!(pending&FLOW_LAVA) || job.kind==LOAD) lava_at=now+1500000;
+            pending=job.pending;
             if (job.kind==CHANGE) next_dig=now+120000;
             mining=(Mining){0};
             disk=job.disk;
             fault=job.failed || (!job.ok && (job.kind==LOAD || job.kind==SHIFT));
-            if (job.survival) {
+            if (job.survival && job.kind!=SIMULATE) {
                 pack=job.pack;
                 Vitals live_vitals=state.life;
                 state=job.state;
@@ -385,6 +400,10 @@ static void draw(void *arg)
                             broken.cell[1]+block_height(broken.material)*.5f,
                             broken.cell[2]+.5f,0,broken.material};
                 }
+                if (job.kind==SIMULATE && player_blocked(stage,&player)) {
+                    // A contact may have hardened while the player was moving.
+                    player=job.player;
+                }
                 World *tmp=w; w=stage; stage=tmp;
                 ox=job.ox+job.dx;
                 oy=job.oy+job.dy;
@@ -401,7 +420,7 @@ static void draw(void *arg)
                     loaded=SCENES;
                     walking=spawn_player(w,&player);
                     peak=player.pos[1]+oy;
-                    dead=hurt=false;
+                    dead=hurt=false; burn=0;
                     player.yaw=3.14159265f;
                     player.pitch=-.12f;
                     if (!walking) {
@@ -417,11 +436,12 @@ static void draw(void *arg)
                     player.pos[2]-=job.dz;
                 }
             }
-            if (job.kind!=SHIFT) last_frame=now;
+            if (job.kind!=SHIFT && job.kind!=SIMULATE) last_frame=now;
             ESP_LOGI("stream","op=%d total_us=%u max_frame_us=%u",
                      job.kind,(unsigned)(now-job.started),worst);
         }
         if (busy) {
+            if (job.kind==SIMULATE) buffered|=pressed;
             pressed=0;
         }
 #ifdef CONFIG_MC_WORLD_TEST
@@ -595,7 +615,7 @@ static void draw(void *arg)
                 debt=0;
             }
             if (now>=notice_end) status=0;
-            if (survival && !busy) {
+            if (survival && (!busy || job.kind==SIMULATE)) {
                 day_us+=now-last_frame;
                 state.life.clock=(state.life.clock+day_us/50000)%DAY_TICKS;
                 day_us%=50000;
@@ -683,7 +703,7 @@ static void draw(void *arg)
             Hit target;
             bool selected=false;
             if (walking) {
-                if (!(pressed&(SELECT|MENU)) && !(busy && job.kind!=SHIFT)) debt+=now-last_frame;
+                if (!(pressed&(SELECT|MENU)) && !(busy && job.kind!=SHIFT && job.kind!=SIMULATE)) debt+=now-last_frame;
                 bool modifier=keys&B;
                 float drive=!!(keys&UP)-!!(keys&DOWN);
                 float steer=!!(keys&RIGHT)-!!(keys&LEFT);
@@ -703,6 +723,12 @@ static void draw(void *arg)
                         player_hover(w,&player,m,lift);
                     } else player_step(w,&player,m);
                     if (survival) {
+                        if (burn) burn--;
+                        if (!burn && player_hot(w,&player)) {
+                            state.life.hp=state.life.hp>4?state.life.hp-4:0;
+                            dead=!state.life.hp;
+                            hurt=true; burn=10;
+                        }
                         float feet=oy+player.pos[1];
                         if (wet || feet>peak) peak=feet;
                         if (player.grounded) {
@@ -770,6 +796,18 @@ static void draw(void *arg)
                             .menu={PICKUP,take},.started=now};
                         busy=true;
                         xQueueSend(jobs,&job,portMAX_DELAY);
+                    } else if (pending && !dead && !falling && !mining.required && !(keys&(L|R))) {
+                        unsigned due=pending&((now>=water_at?FLOW_WATER:0)|
+                                              (now>=lava_at?FLOW_LAVA:0));
+                        if (due) {
+                            if (due&FLOW_WATER) water_at=now+250000;
+                            if (due&FLOW_LAVA) lava_at=now+1500000;
+                            job=(Request){.kind=SIMULATE,.survival=survival,.state=state,.pack=pack,
+                                .src=w,.dst=stage,.ox=ox,.oy=oy,.oz=oz,.player=player,
+                                .due=due,.started=now};
+                            busy=true; worst=0;
+                            xQueueSend(jobs,&job,portMAX_DELAY);
+                        }
                     }
                 } else if (!exploring && !busy && (dig || placing)) {
                     int64_t edit_start=esp_timer_get_time();

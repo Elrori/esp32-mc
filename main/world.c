@@ -233,20 +233,52 @@ static bool moving(const SandSlide *s,const int p[3])
     return p[0]==s->x && p[2]==s->z && p[1]>=s->y && p[1]<s->y+s->count;
 }
 
+static uint32_t region(int x,int y,int z)
+{
+    if ((unsigned)x>=SX || (unsigned)y>=SY || (unsigned)z>=SZ) return 0;
+    return 1u<<(((z/SECTION)*(SX/SECTION)+x/SECTION)*(SY/SECTION)+y/SECTION);
+}
+
+uint32_t mesh_neighbours(int x,int y,int z)
+{
+    return region(x,y,z)|region(x+1,y,z)|region(x-1,y,z)|
+           region(x,y+1,z)|region(x,y-1,z)|region(x,y,z+1)|region(x,y,z-1);
+}
+
+// Cooling can cut off an entire shaft or shadow a distant torch-lit face.
+// Compare lighting per column, then touch only sections sampling changed cells.
+static uint32_t changed_light(const World *w,const World *src)
+{
+    uint32_t mask=0;
+    for (int z=0;z<SZ;z++) for (int x=0;x<SX;x++) {
+        int a=w->roof[z][x],b=src->roof[z][x];
+        bool local=w->has_lights || src->has_lights;
+        if (a==b && !memcmp(w->sky[z][x],src->sky[z][x],SY) &&
+            (!local || !memcmp(w->local[z][x],src->local[z][x],SY))) continue;
+        for (int y=0;y<SY;y++)
+            if ((y>=a)!=(y>=b) || w->sky[z][x][y]!=src->sky[z][x][y] ||
+                (local && w->local[z][x][y]!=src->local[z][x][y]))
+                mask|=mesh_neighbours(x,y,z);
+    }
+    return mask;
+}
+
 // Keep the settled values in the collision/save map. Exclude just this
 // column from greedy geometry until the next edit or streaming rebuild.
-static bool build_mesh(World *w,const World *src,const int cell[3],SandSlide slide)
+static bool build_mesh(World *w,const World *src,const int cell[3],SandSlide slide,uint32_t regions)
 {
     _Static_assert(SX%SECTION==0 && SY%SECTION==0 && SZ%SECTION==0,"whole sections");
     const int size[]={SX,SY,SZ};
     uint16_t mask[SECTION][SECTION];
     w->slide=slide;
-    if (slide.count) {
+    bool refresh=slide.count || (regions && !cell);
+    if (refresh) {
         memcpy(w->above,src->above,sizeof(w->above));
         light_window(w,NULL,NULL);
     } else light_window(w,src,cell);
-    skylight(w,slide.count?NULL:src,cell);
-    bool light_changed=slide.count || (src &&
+    skylight(w,refresh?NULL:src,cell);
+    if (regions && refresh) regions|=changed_light(w,src);
+    bool light_changed=refresh || (src &&
         open_light(src->block[cell[2]][cell[0]][cell[1]])!=
         open_light(w->block[cell[2]][cell[0]][cell[1]]));
     w->batched=false;
@@ -263,7 +295,9 @@ static bool build_mesh(World *w,const World *src,const int cell[3],SandSlide sli
         g->first=w->count;
         int old[3]={0};
         if (src) { old[0]=src->slide.x; old[2]=src->slide.z; }
-        if (src && !dirty(origin,cell,light_changed || w->has_lights || src->has_lights) &&
+        int region=((oz/SECTION)*(SX/SECTION)+ox/SECTION)*(SY/SECTION)+oy/SECTION;
+        if (src && (regions?!(regions&(1u<<region)):
+                    !dirty(origin,cell,light_changed || w->has_lights || src->has_lights)) &&
             (!src->slide.count || !dirty(origin,old,false))) {
             for (unsigned n=0;n<src->groups;n++) {
                 const Group *old=&src->group[n];
@@ -295,10 +329,12 @@ static bool build_mesh(World *w,const World *src,const int cell[3],SandSlide sli
                     int m=w->block[p[2]][p[0]][p[1]];
                     if (slide.count && m==SAND && moving(&slide,p)) m=AIR;
                     p[d]=neighbor;
+                    bool submerged=false;
                     if (m && neighbor>=0 && neighbor<size[d]) {
                         int other=w->block[p[2]][p[0]][p[1]];
                         if (slide.count && other==SAND && moving(&slide,p)) other=AIR;
-                        if (m==TORCH || other==TORCH || (foliage(other) && !foliage(m))) other=0;
+                        submerged=liquid(other) && !liquid(m);
+                        if (submerged || m==TORCH || other==TORCH || (foliage(other) && !foliage(m))) other=0;
                         if (other && d==1) {
                             // A slab never touches the block above it.
                             if ((sign>0?m:other)!=SLAB) m=0;
@@ -308,7 +344,8 @@ static bool build_mesh(World *w,const World *src,const int cell[3],SandSlide sli
                         }
                     }
                     if (m) {
-                        int light=m==TORCH?8:exposure(w,p[0],p[1],p[2]);
+                        int light=(m==TORCH || m==LAVA)?8:exposure(w,p[0],p[1],p[2]);
+                        if (submerged) light|=SUBMERGED_SHADE;
                         m|=light<<8;
                     }
                     mask[v][u]=m;
@@ -363,11 +400,16 @@ Camera camera_path(int scene,float seconds)
 
 bool mesh_update(World *w,const World *src,const int cell[3])
 {
-    return build_mesh(w,src,cell,(SandSlide){0});
+    return build_mesh(w,src,cell,(SandSlide){0},0);
+}
+
+bool mesh_patch(World *dst,const World *src,uint32_t regions,const int cell[3])
+{
+    return build_mesh(dst,src,cell,(SandSlide){0},regions);
 }
 
 bool mesh_slide(World *w,const World *src,SandSlide slide)
 {
     int cell[]={slide.x,slide.y,slide.z};
-    return build_mesh(w,src,cell,slide);
+    return build_mesh(w,src,cell,slide,0);
 }

@@ -14,13 +14,13 @@ typedef struct { float x,z,u,v; } Edge;
 typedef struct {
     float eye[3], sy,cy,sp,cp;
     float kx,ky,far_z;
-    bool fog;
+    bool fog,submerged;
     int width;
     uint16_t *pixels,*depth;
     Stats stats;
 } View;
 
-enum { SIDE_GRASS=FURNACE+1, LOG_END, PACK_END, TEXTURES=PACK_END+2 };
+enum { SIDE_GRASS=FURNACE+1, LOG_END, PACK_END, TEXTURES=MAT_COUNT };
 _Static_assert(LOG_END==14,"EMTX v1 tile IDs");
 static unsigned sun=255;
 static uint16_t original[4][TEXTURES][8];
@@ -68,7 +68,7 @@ void textures_init(void)
         {0,0,0},{125,183,66},{146,94,57},{133,132,143},{235,201,133},
         {115,70,43},{41,133,86},{239,150,37},{40,168,205},{181,130,95},
         {224,242,247},{167,99,70},{95,87,83},{146,94,57},
-        [ICE]={135,204,246}
+        [ICE]={135,204,246},[LAVA]={242,84,11}
     };
     sun=255;
     for (int m=0;m<TEXTURES;m++) {
@@ -88,6 +88,7 @@ void textures_init(void)
             if (m==LOG) value=(x+((r>>8)&1))%4+1;
             if (m==BRICK && (y%8==0 || (x+8*(y/8))%16==0)) value=0;
             if (m==ICE && ((x+y)%13==0 || (2*x+y)%23==0)) value=7;
+            if (m==LAVA) value=((x/3+y/3+x*y/13)%5<2)?7:1;
             if (m==WATER) value=((x/4+y*5)%11<2)?7:3;
             if (m==PINE || m==GOLD) value=(r>>15)&7;
             if (m==ROCK && ((x/4+y/3)%4==0)) value-=2;
@@ -310,6 +311,10 @@ static void polygon(View *v,Vertex *p,int n,int mat,int light)
 
 static void face(View *v,const Quad *q,int shade)
 {
+    if (shade&SUBMERGED_SHADE) {
+        if (!v->submerged) return;
+        shade&=~SUBMERGED_SHADE;
+    }
     int d=q->axis, a=d==2?0:d+1, b=d==0?2:d-1;
     int mat=q->material&~UPPER_STRIP;
     bool half_top=mat==SLAB && d==1 && q->sign>0;
@@ -412,6 +417,9 @@ Stats render(const World *world,Camera camera,int width,uint16_t *color,uint16_t
     float distances[MAX_GROUPS];
     float kx=width*.5f/FOCUS, ky=VIEW_H*.5f/FOCUS;
     v.kx=kx; v.ky=ky;
+    int ex=(int)floorf(camera.x),ey=(int)floorf(camera.y),ez=(int)floorf(camera.z);
+    v.submerged=(unsigned)ex<SX && (unsigned)ey<SY && (unsigned)ez<SZ &&
+        liquid(world->block[ez][ex][ey]);
     v.fog=!world->video.no_fog;
     v.far_z=world->video.range==1?32.f:world->video.range==2?20.f:1024.f;
     float radius=.867f*SECTION;

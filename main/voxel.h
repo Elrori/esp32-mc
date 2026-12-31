@@ -3,9 +3,9 @@
 #include <stdint.h>
 
 enum { SX=64, SY=32, SZ=64, SECTION=16, MAX_QUADS=32768, VIEW_H=120, MAX_W=160 };
-enum Material { AIR, GRASS, EARTH, ROCK, SAND, LOG, PINE, GOLD, WATER, BRICK, SNOW, COPPER, FURNACE, SLAB, DOUBLE_SLAB, TORCH, ICE, MAT_COUNT };
+enum Material { AIR, GRASS, EARTH, ROCK, SAND, LOG, PINE, GOLD, WATER, BRICK, SNOW, COPPER, FURNACE, SLAB, DOUBLE_SLAB, TORCH, ICE, LAVA, MAT_COUNT };
 // Bottom-aligned solids. Mesh-only flags are never stored in the world.
-enum { UPPER_STRIP=128 };
+enum { UPPER_STRIP=128, SUBMERGED_SHADE=128 };
 // Shape dimensions in sixteenths. A zero height entry denotes a full cell.
 typedef struct { uint8_t height,inset; } Shape;
 static inline Shape shape_of(int m)
@@ -17,7 +17,8 @@ static inline Shape shape_of(int m)
 }
 static inline float block_height(int m) { return shape_of(m).height/16.f; }
 static inline bool foliage(int m) { return m==PINE || m==GOLD; }
-static inline bool open_light(int m) { return !m || m==TORCH || m==WATER || foliage(m); }
+static inline bool liquid(int m) { return m==WATER || m==LAVA; }
+static inline bool open_light(int m) { return !m || m==TORCH || liquid(m) || foliage(m); }
 enum { LIGHT_HIGH, LIGHT_AUTO, LIGHT_FAST, LIGHT_MODES };
 typedef struct { uint8_t light,range,no_fog; } Video;
 static inline bool video_valid(Video v)
@@ -58,6 +59,9 @@ bool video_load(Video *video,const char *path);
 bool video_save(Video video,const char *path);
 void video_screen(uint16_t *pixels,int width,Video video,int row,int message);
 bool mesh_window(World *world);
+// Region bits follow the z,x,y section order. Pass NULL for opacity changes.
+uint32_t mesh_neighbours(int x,int y,int z);
+bool mesh_patch(World *dst,const World *src,uint32_t regions,const int cell[3]);
 bool mesh_update(World *world,const World *previous,const int cell[3]);
 bool mesh_slide(World *world,const World *previous,SandSlide slide);
 static inline float sand_offset(SandSlide s)

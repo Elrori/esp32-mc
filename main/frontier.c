@@ -142,7 +142,7 @@ bool frontier_open(Frontier *f,uint32_t seed,const char *directory)
     return true;
 }
 
-static bool write_record(Frontier *f,unsigned seq,const uint8_t *b,size_t size)
+static bool write_batch(Frontier *f,unsigned seq,const uint8_t *b,size_t size,unsigned n)
 {
 #ifdef ESP_PLATFORM
     extern void save_bus(bool enter);
@@ -151,12 +151,24 @@ static bool write_record(Frontier *f,unsigned seq,const uint8_t *b,size_t size)
     FILE *fp=fopen(f->path,"r+b");
     if (!fp && !seq && errno==ENOENT) fp=fopen(f->path,"wb");
     bool ok=fp && !fseek(fp,seq*size,SEEK_SET) &&
-        fwrite(b,1,size,fp)==size && !fflush(fp) && !fsync(fileno(fp));
+        fwrite(b,size,n,fp)==n && !fflush(fp) && !fsync(fileno(fp));
     if (fp && fclose(fp)) ok=false;
 #ifdef ESP_PLATFORM
     save_bus(false);
 #endif
     return ok;
+}
+
+static void mc_record(uint8_t *b,const Frontier *f,unsigned seq,Change c,Fall fall)
+{
+    put(b,f->seed); put(b+4,seq);
+    put(b+8,floor16(c.x)); put(b+12,floor16(c.z));
+    // Preserve the old record byte-for-byte until a high ID is used.
+    unsigned tag=c.mat<16?(0x4d2u<<21):(0xa5u<<24);
+    if (fall.count) tag=(0x1cu<<27)|((unsigned)fall.count<<17)|((unsigned)fall.gap<<22);
+    put(b+16,tag|((unsigned)c.mat<<17)|((unsigned)(c.y-MIN_Y)<<8)|
+             (((unsigned)c.z&15)<<4)|((unsigned)c.x&15));
+    put(b+20,crc(b,20));
 }
 
 static bool append_edit(Frontier *f,Change c,Fall fall)
@@ -165,15 +177,8 @@ static bool append_edit(Frontier *f,Change c,Fall fall)
     if (f->failed || !fits(f,c,fall) || seq>=MAX_CHANGES) return false;
     if (*f->path) {
         uint8_t b[RECORD];
-        put(b,f->seed); put(b+4,seq);
-        put(b+8,floor16(c.x)); put(b+12,floor16(c.z));
-        // Preserve the old record byte-for-byte until a high ID is used.
-        unsigned tag=c.mat<16?(0x4d2u<<21):(0xa5u<<24);
-        if (fall.count) tag=(0x1cu<<27)|((unsigned)fall.count<<17)|((unsigned)fall.gap<<22);
-        put(b+16,tag|((unsigned)c.mat<<17)|((unsigned)(c.y-MIN_Y)<<8)|
-                 (((unsigned)c.z&15)<<4)|((unsigned)c.x&15));
-        put(b+20,crc(b,20));
-        bool ok=write_record(f,seq,b,RECORD);
+        mc_record(b,f,seq,c,fall);
+        bool ok=write_batch(f,seq,b,RECORD,1);
         if (!ok) { f->failed=true; return false; }
     }
     publish(f,c,fall);
@@ -216,6 +221,10 @@ static void generate(Frontier *f,int ox,int oy,int oz)
     if (oy>=240) return;
     for (int z=0;z<16;z++) for (int x=0;x<16;x++) {
         int a=ox+x,b=oz+z,h=ground(f,a,b);
+        // Fill only natural lowlands, using absolute levels on both sides
+        // of section seams. Keep the classic terrain generator unchanged.
+        if (!f->classic && !oy)
+            for (int y=h;y<7;y++) data[cell(x,y,z)]=WATER;
         if (h<=oy) continue;
         int band=oy<0?noise(a,b,8,f->seed+99):0;
         int gallery=oy<0?noise(a,b,16,f->seed+111):0;
@@ -224,7 +233,10 @@ static void generate(Frontier *f,int ox,int oy,int oz)
             int m=level==h-1?(h<10?SAND:h>17?SNOW:GRASS):level==h-2?EARTH:ROCK;
             if (level<0 && level>MIN_Y) {
                 if ((gallery>=4 && gallery<=7 && y>=band && y<band+4) ||
-                    (band==6 && gallery==6)) continue;
+                    (band==6 && gallery==6)) {
+                    if (!f->classic && level<=-60) data[cell(x,y,z)]=LAVA;
+                    continue;
+                }
                 if (hash(a,b,f->seed+(unsigned)level*137u)%128u<(level<-32?3u:1u)) m=COPPER;
             }
             data[cell(x,y,z)]=m;
@@ -408,6 +420,7 @@ bool frontier_window(Frontier *f,World *dst,int x,int y,int z)
     overhead(f,dst,x,y+SY,z);
     if (!mesh_window(dst)) return false;
     f->base_y=y;
+    flow_scan(f,dst,x,z);
     return true;
 }
 
@@ -416,13 +429,17 @@ bool frontier_load(Frontier *f,World *dst,int x,int z)
     return frontier_window(f,dst,x,0,z);
 }
 
+static void wake_column(Frontier *f,const World *w,int x,int z);
+
 bool frontier_edit(Frontier *f,const World *src,World *dst,int x,int z,
                    const Player *p,bool place,uint8_t mat)
 {
     EditResult edit;
     if (!stage_edit(src,dst,p,place,mat,f->base_y==MIN_Y,f->base_y+SY>MAX_Y,&edit)) return false;
     Change c={x+edit.cell[0],z+edit.cell[2],f->base_y+edit.cell[1],edit.mat};
-    return append_edit(f,c,edit.fall);
+    if (!append_edit(f,c,edit.fall)) return false;
+    wake_column(f,dst,edit.cell[0],edit.cell[2]);
+    return true;
 }
 
 int frontier_shift(float pos)
@@ -494,32 +511,40 @@ bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory)
     return ok;
 }
 
+static void sv_record(uint8_t *b,const Frontier *f,const Survival *s,unsigned seq,
+                      Pack p,const Change *c,int slot,int drop,int amount,Fall fall)
+{
+    memset(b,0,SV_SIZE);
+    memcpy(b,"SV4\3",4);
+    if (fall.count) { b[3]=4; b[55]=fall.count; b[56]=fall.gap; }
+    b[47]=s->life.hp;
+    b[48]=s->life.clock;
+    b[49]=s->life.clock>>8;
+    b[51]=slot+1;
+    b[52]=drop;
+    put(b+4,f->seed);
+    put(b+8,seq);
+    if (c) {
+        put(b+12,c->x);
+        put(b+16,c->z);
+        put(b+20,(unsigned)(c->y-MIN_Y));
+        b[22]=c->mat;
+        b[23]=1;
+    }
+    memcpy(b+24,p.qty,19);
+    b[43]=p.food; b[44]=p.effort; b[45]=p.product; b[46]=p.ticks;
+    b[53]=p.qty[TORCH_ITEM]; b[54]=amount;
+    put(b+SV_END,crc(b,SV_END));
+}
+
 static int commit_pack(Frontier *f,Survival *s,Pack p,const Change *c,int slot,int drop,int amount,Fall fall)
 {
     if (f->failed || s->seq>=SV_LIMIT || !pack_valid(&p) ||
         (c && !fits(f,*c,fall))) return STORAGE;
     if (*f->path) {
-        uint8_t b[SV_SIZE]="SV4\3";
-        if (fall.count) { b[3]=4; b[55]=fall.count; b[56]=fall.gap; }
-        b[47]=s->life.hp;
-        b[48]=s->life.clock;
-        b[49]=s->life.clock>>8;
-        b[51]=slot+1;
-        b[52]=drop;
-        put(b+4,f->seed);
-        put(b+8,s->seq);
-        if (c) {
-            put(b+12,c->x);
-            put(b+16,c->z);
-            put(b+20,(unsigned)(c->y-MIN_Y));
-            b[22]=c->mat;
-            b[23]=1;
-        }
-        memcpy(b+24,p.qty,19);
-        b[43]=p.food; b[44]=p.effort; b[45]=p.product; b[46]=p.ticks;
-        b[53]=p.qty[TORCH_ITEM]; b[54]=amount;
-        put(b+SV_END,crc(b,SV_END));
-        if (!write_record(f,s->seq,b,sizeof(b))) {
+        uint8_t b[SV_SIZE];
+        sv_record(b,f,s,s->seq,p,c,slot,drop,amount,fall);
+        if (!write_batch(f,s->seq,b,sizeof(b),1)) {
             f->failed=true;
             return STORAGE;
         }
@@ -591,7 +616,9 @@ int survival_edit(Frontier *f,Survival *s,const World *src,World *dst,
         amount=next.qty[drop]-s->pack.qty[drop];
         next.qty[drop]-=amount;
     }
-    return commit_pack(f,s,next,&c,slot,drop,amount,edit.fall);
+    int rc=commit_pack(f,s,next,&c,slot,drop,amount,edit.fall);
+    if (rc==OKAY) wake_column(f,dst,edit.cell[0],edit.cell[2]);
+    return rc;
 }
 
 // A separate, optional per-card layout. Never parse it as a world journal.
@@ -650,4 +677,158 @@ bool video_save(Video v,const char *path)
     if (!fp) return false;
     bool ok=fwrite(b,1,sizeof(b),fp)==sizeof(b) && !fflush(fp) && !fsync(fileno(fp));
     return fclose(fp)==0 && ok;
+}
+
+// Fluid work belongs to the terrain worker. A pending bit means "recheck
+// this destination", not a promised write. Rebuild it from settled blocks
+// after streaming so no local coordinates survive a change of origin.
+_Static_assert(SY==32 && MAX_GROUPS<=32,"fluid masks");
+static const int8_t sides[5][3]={{-1,0,0},{1,0,0},{0,0,-1},{0,0,1},{0,-1,0}};
+
+static bool in_window(int x,int y,int z)
+{
+    return (unsigned)x<SX && (unsigned)y<SY && (unsigned)z<SZ;
+}
+
+static void offer(Flow *q,const World *w,int x,int y,int z,int m)
+{
+    if (!in_window(x,y,z)) return;
+    int old=w->block[z][x][y];
+    if (old && (!liquid(old) || old==m)) return;
+    int t=m==LAVA;
+    uint32_t *word=&q->bits[t][z*SX+x],bit=1u<<y;
+    if (!(*word&bit)) { *word|=bit; q->count[t]++; }
+}
+
+static void wake(Flow *q,const World *w,int x,int y,int z)
+{
+    int m=w->block[z][x][y];
+    if (m && !liquid(m)) return;
+    for (int k=0;k<5;k++) {
+        int dx=sides[k][0],dy=sides[k][1],dz=sides[k][2];
+        if (m) offer(q,w,x+dx,y+dy,z+dz,m);
+        if (in_window(x-dx,y-dy,z-dz)) {
+            int src=w->block[z-dz][x-dx][y-dy];
+            if (liquid(src)) offer(q,w,x,y,z,src);
+        }
+    }
+}
+
+static void wake_column(Frontier *f,const World *w,int x,int z)
+{
+    for (int y=0;y<SY;y++) wake(&f->flow,w,x,y,z);
+}
+
+void flow_scan(Frontier *f,const World *w,int ox,int oz)
+{
+    Flow *q=&f->flow;
+    memset(q,0,sizeof(*q));
+    q->ox=ox; q->oz=oz;
+    for (int z=0;z<SZ;z++) for (int x=0;x<SX;x++) for (int y=0;y<SY;y++) {
+        int m=w->block[z][x][y];
+        if (!liquid(m)) continue;
+        for (int k=0;k<5;k++)
+            offer(q,w,x+sides[k][0],y+sides[k][1],z+sides[k][2],m);
+    }
+}
+
+unsigned flow_pending(const Frontier *f)
+{
+    const Flow *q=&f->flow;
+    if (q->stopped || f->failed) return 0;
+    return (q->count[0]?FLOW_WATER:0)|(q->count[1]?FLOW_LAVA:0);
+}
+
+static bool supplied(const World *w,int x,int y,int z,int m)
+{
+    for (int k=0;k<5;k++) {
+        int a=x-sides[k][0],b=y-sides[k][1],c=z-sides[k][2];
+        if (in_window(a,b,c) && w->block[c][a][b]==m) return true;
+    }
+    return false;
+}
+
+// Returns number of writes, 0 for stale/blocked work, -1 for a suspended
+// simulation. New targets are offered only after a successful batch.
+int flow_step(Frontier *f,Survival *s,const World *src,World *dst,
+              const Player *player,unsigned due)
+{
+    Flow *q=&f->flow;
+    due&=flow_pending(f);
+    if (!due || src==dst) return 0;
+    if (f->count-f->legacy+FLOW_BATCH+FLOW_RESERVE>MAX_CHANGES ||
+        (s && (s->seq+FLOW_BATCH+FLOW_RESERVE>SV_LIMIT || !pack_valid(&s->pack)))) {
+        q->stopped=true;
+        return -1;
+    }
+    Change edits[FLOW_BATCH];
+    int n=0,first[3]={0};
+    bool stone=false;
+    uint32_t mask=0;
+    memcpy(dst->block,src->block,sizeof(src->block));
+    for (int t=1;t>=0;t--) {
+        if (!(due&(1u<<t))) continue;
+        int fluid=t?LAVA:WATER;
+        int budget=due==(FLOW_WATER|FLOW_LAVA)?FLOW_BATCH/2:FLOW_BATCH;
+        // Visit each column at most once. The cursor rotates even when a
+        // source is obstructed by the player or a previous batch.
+        for (int j=0;j<SX*SZ && q->count[t] && budget;j++) {
+            unsigned i=q->cursor[t];
+            q->cursor[t]=(i+1)%(SX*SZ);
+            int x=i%SX,z=i/SX;
+            uint32_t bits=q->bits[t][i];
+            while (bits && budget) {
+                int y=__builtin_ctz(bits);
+                uint32_t bit=1u<<y;
+                bits&=~bit;
+                budget--;
+                int old=dst->block[z][x][y];
+                if (liquid(old) && old!=fluid && player &&
+                    player->pos[0]>x-.31f && player->pos[0]<x+1.31f &&
+                    player->pos[2]>z-.31f && player->pos[2]<z+1.31f &&
+                    player->pos[1]>y-1.76f && player->pos[1]<y+1) continue;
+                q->bits[t][i]&=~bit;
+                q->count[t]--;
+                if (old!=src->block[z][x][y] || (old && (!liquid(old) || old==fluid)) ||
+                    y+f->base_y<=MIN_Y || !supplied(dst,x,y,z,fluid)) continue;
+                int mat=old?ROCK:fluid;
+                if (old) stone=true;
+                dst->block[z][x][y]=mat;
+                if (!n) { first[0]=x; first[1]=y; first[2]=z; }
+                edits[n++]=(Change){q->ox+x,q->oz+z,f->base_y+y,mat};
+                mask|=mesh_neighbours(x,y,z);
+            }
+        }
+    }
+    if (!n) return 0;
+    memcpy(dst->above,src->above,sizeof(dst->above));
+    // Only stone changes transmission. Plain flow reuses the lighting
+    // caches and only invalidates sections touching changed faces.
+    if (!mesh_patch(dst,src,mask,stone?NULL:first)) {
+        q->stopped=true;
+        return -1;
+    }
+    if (*f->path) {
+        // Reuse the terrain generator's scratch after meshing. One flush per
+        // batch, individually CRC-protected records allow replay of a prefix.
+        _Static_assert(FLOW_BATCH*SV_SIZE<=sizeof(f->scratch),"flow scratch");
+        unsigned size=s?SV_SIZE:RECORD,seq=s?s->seq:f->records;
+        for (int i=0;i<n;i++) {
+            uint8_t *b=f->scratch+i*size;
+            if (s) sv_record(b,f,s,seq+i,s->pack,&edits[i],-1,0,0,(Fall){0});
+            else mc_record(b,f,seq+i,edits[i],(Fall){0});
+        }
+        if (!write_batch(f,seq,f->scratch,size,n)) {
+            f->failed=true;
+            return -1;
+        }
+    }
+    for (int i=0;i<n;i++) {
+        Change c=edits[i];
+        index_change(f,c);
+        wake(q,dst,c.x-q->ox,c.y-f->base_y,c.z-q->oz);
+    }
+    if (s) s->seq+=n;
+    else f->records+=n;
+    return n;
 }

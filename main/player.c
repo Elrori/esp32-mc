@@ -17,7 +17,7 @@ static bool solid(const World *w,int x,int y,int z)
 {
     if (x<0 || x>=SX || y<0 || y>=SY || z<0 || z>=SZ) return true;
     int m=w->block[z][x][y];
-    return m!=AIR && m!=WATER && m!=TORCH;
+    return m!=AIR && !liquid(m) && m!=TORCH;
 }
 
 static bool blocked(const World *w,const float pos[3])
@@ -36,6 +36,8 @@ static bool blocked(const World *w,const float pos[3])
     }
     return false;
 }
+
+bool player_blocked(const World *w,const Player *p) { return blocked(w,p->pos); }
 
 bool spawn_player(const World *w,Player *p)
 {
@@ -92,16 +94,23 @@ static void slide(const World *w,Player *p,int axis)
     }
 }
 
-bool player_wet(const World *w,const Player *p)
+static bool touching(const World *w,const Player *p,int fluid)
 {
     int y=(int)floorf(p->pos[1]+.2f);
     if ((unsigned)y>=SY) return false;
     for (int i=-1;i<=1;i+=2) for (int j=-1;j<=1;j+=2) {
         int x=(int)floorf(p->pos[0]+.27f*i),z=(int)floorf(p->pos[2]+.27f*j);
-        if ((unsigned)x<SX && (unsigned)z<SZ && w->block[z][x][y]==WATER) return true;
+        if ((unsigned)x<SX && (unsigned)z<SZ && w->block[z][x][y]==fluid) return true;
     }
     return false;
 }
+
+bool player_wet(const World *w,const Player *p)
+{
+    return touching(w,p,WATER) || touching(w,p,LAVA);
+}
+
+bool player_hot(const World *w,const Player *p) { return touching(w,p,LAVA); }
 
 static void move(const World *w,Player *p,Motion m,bool hover,float lift)
 {
@@ -154,7 +163,7 @@ bool pick(const World *w,Camera c,float reach,Hit *h)
     }
     while (inside(h->cell) && h->distance<=reach) {
         int m=w->block[h->cell[2]][h->cell[0]][h->cell[1]];
-        if (m!=AIR && m!=WATER) {
+        if (m!=AIR && !liquid(m)) {
             Shape shape=shape_of(m);
             if (shape.height==16 && !shape.inset) { h->material=m; return true; }
             float enter=h->distance,leave=reach;
@@ -218,12 +227,12 @@ bool stage_edit(const World *src,World *stage,const Player *p,bool place,uint8_t
 {
     Hit h;
     if (src==stage || !pick(src,eyes(p),5.f,&h)) return false;
-    if (place && (!mat || mat>=MAT_COUNT || mat==WATER || mat==DOUBLE_SLAB)) return false;
+    if (place && (!mat || mat>=MAT_COUNT || mat==DOUBLE_SLAB)) return false;
     resolve_edit(&h,place,&mat);
     if (place) {
         if (!inside(h.cell)) return false;
         int old=src->block[h.cell[2]][h.cell[0]][h.cell[1]];
-        if (old!=(mat==DOUBLE_SLAB?SLAB:AIR)) return false;
+        if (mat==DOUBLE_SLAB ? old!=SLAB : old!=AIR && (!liquid(old) || liquid(mat))) return false;
     }
     if (floor_locked && !h.cell[1]) return false;
     int x=h.cell[0],y=h.cell[1],z=h.cell[2];
@@ -234,7 +243,7 @@ bool stage_edit(const World *src,World *stage,const Player *p,bool place,uint8_t
         // Refuse incomplete columns at streaming boundaries. Never turn the
         // bottom of a transient window into a permanent invisible floor.
         if (top>y && top==SY-1 && !ceiling) return false;
-        while (bottom>0 && col[bottom-1]==AIR) bottom--;
+        while (bottom>0 && (col[bottom-1]==AIR || liquid(col[bottom-1]))) bottom--;
         if (!bottom) return false;
     }
     if (place) h.cell[1]=bottom;
