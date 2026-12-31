@@ -59,7 +59,7 @@ static unsigned bucket(int x,int y,int z)
 static bool valid(Change c)
 {
     return c.x>=-LIMIT && c.x<LIMIT && c.z>=-LIMIT && c.z<LIMIT &&
-           c.y>MIN_Y && c.y<=MAX_Y && c.mat<MAT_COUNT;
+           c.y>MIN_Y && c.y<=MAX_Y && valid_block(c.mat);
 }
 
 // Newest first. A zero link terminates a chain.
@@ -76,7 +76,7 @@ static void index_change(Frontier *f,Change c)
 static bool fits(const Frontier *f,Change c,Fall fall)
 {
     unsigned span=1u+fall.count+fall.gap;
-    return valid(c) && span<=SY && (!fall.gap || fall.count) &&
+    return valid(c) && span<=SY && !(fall.gravel>>fall.count) && (!fall.gap || fall.count) &&
            (!fall.count || c.mat==AIR) && c.y-fall.gap>MIN_Y &&
            c.y+fall.count<=MAX_Y && f->count-f->legacy+span<=MAX_CHANGES;
 }
@@ -86,7 +86,7 @@ static void publish(Frontier *f,Change c,Fall fall)
     if (!fall.count) { index_change(f,c); return; }
     c.y-=fall.gap;
     for (int i=0;i<=fall.count+fall.gap;i++,c.y++) {
-        c.mat=i<fall.count?SAND:AIR;
+        c.mat=i<fall.count?((fall.gravel>>i)&1?GRAVEL:SAND):AIR;
         index_change(f,c);
     }
 }
@@ -103,6 +103,7 @@ static bool replay(Frontier *f,bool legacy)
         int x=(int32_t)get(b+8),z=(int32_t)get(b+12);
         Change c={0};
         Fall fall={0};
+        bool mixed=false;
         if (legacy) {
             c=(Change){x,z,b[16],b[17]};
             ok=b[18]=='M' && b[19]==1 && c.y>0 && c.y<32 && c.mat<COPPER;
@@ -110,14 +111,16 @@ static bool replay(Frontier *f,bool legacy)
             // Aligned X/Z origin and packed offsets: x4 z4 y9 material4 or material7.
             unsigned v=get(b+16);
             bool wide=(v>>24)==0xa5;
-            bool column=(v>>27)==0x1c;
-            if (column) fall=(Fall){(v>>17)&31,(v>>22)&31};
+            mixed=(v>>27)==0x1d;
+            bool column=mixed || (v>>27)==0x1c;
+            if (column) fall=(Fall){(v>>17)&31,(v>>22)&31,mixed?get(b):0};
             ok=((column && fall.count) || wide || (v>>21)==0x4d2) && x==floor16(x) && z==floor16(z);
             if (wide && ((v>>17)&127)<16) ok=false;
             c=(Change){x+(int)(v&15),z+(int)((v>>4)&15),
                        MIN_Y+(int)((v>>8)&511),column?AIR:(v>>17)&(wide?127:15)};
         }
-        if (!ok || get(b)!=f->seed || get(b+4)!=seq || crc(b,20)!=get(b+20) ||
+        if (!ok || (mixed?!fall.gravel:get(b)!=f->seed) || get(b+4)!=seq ||
+            (crc(b,20)^(mixed?f->seed:0))!=get(b+20) ||
             !fits(f,c,fall) || seq>=MAX_CHANGES) { ok=false; break; }
         publish(f,c,fall);
         if (!legacy) f->records++;
@@ -161,14 +164,16 @@ static bool write_batch(Frontier *f,unsigned seq,const uint8_t *b,size_t size,un
 
 static void mc_record(uint8_t *b,const Frontier *f,unsigned seq,Change c,Fall fall)
 {
-    put(b,f->seed); put(b+4,seq);
+    // Mixed columns store the material mask in the seed word. Bind the
+    // record to its seed through the checksum without growing the journal.
+    put(b,fall.gravel?fall.gravel:f->seed); put(b+4,seq);
     put(b+8,floor16(c.x)); put(b+12,floor16(c.z));
     // Preserve the old record byte-for-byte until a high ID is used.
     unsigned tag=c.mat<16?(0x4d2u<<21):(0xa5u<<24);
-    if (fall.count) tag=(0x1cu<<27)|((unsigned)fall.count<<17)|((unsigned)fall.gap<<22);
+    if (fall.count) tag=((fall.gravel?0x1du:0x1cu)<<27)|((unsigned)fall.count<<17)|((unsigned)fall.gap<<22);
     put(b+16,tag|((unsigned)c.mat<<17)|((unsigned)(c.y-MIN_Y)<<8)|
              (((unsigned)c.z&15)<<4)|((unsigned)c.x&15));
-    put(b+20,crc(b,20));
+    put(b+20,crc(b,20)^(fall.gravel?f->seed:0));
 }
 
 static bool append_edit(Frontier *f,Change c,Fall fall)
@@ -231,6 +236,8 @@ static void generate(Frontier *f,int ox,int oy,int oz)
         for (int y=0;y<16 && oy+y<h;y++) {
             int level=oy+y;
             int m=level==h-1?(h<10?SAND:h>17?SNOW:GRASS):level==h-2?EARTH:ROCK;
+            if (!f->classic && level==h-3 && h<11 &&
+                noise(a,b,4,f->seed+470)>=7) m=GRAVEL;
             if (level<0 && level>MIN_Y) {
                 if ((gallery>=4 && gallery<=7 && y>=band && y<band+4) ||
                     (band==6 && gallery==6)) {
@@ -438,7 +445,9 @@ bool frontier_edit(Frontier *f,const World *src,World *dst,int x,int z,
     if (!stage_edit(src,dst,p,place,mat,f->base_y==MIN_Y,f->base_y+SY>MAX_Y,&edit)) return false;
     Change c={x+edit.cell[0],z+edit.cell[2],f->base_y+edit.cell[1],edit.mat};
     if (!append_edit(f,c,edit.fall)) return false;
-    wake_column(f,dst,edit.cell[0],edit.cell[2]);
+    if (edit.mat==SPONGE || src->block[edit.cell[2]][edit.cell[0]][edit.cell[1]]==SPONGE)
+        flow_scan(f,dst,x,z);
+    else wake_column(f,dst,edit.cell[0],edit.cell[2]);
     return true;
 }
 
@@ -456,7 +465,7 @@ int frontier_vertical(int base,float feet)
 
 // A survival transaction always includes the post-action pack. No MC2 side write.
 enum { SV_SIZE=64, SV_END=60, SV_LIMIT=65536 };
-_Static_assert(TORCH_ITEM==19 && ITEM_COUNT==20,"SV4 v3 inventory layout");
+_Static_assert(TORCH_ITEM==19 && GRAVEL==20 && SPONGE==21 && ITEM_COUNT==22,"SV4 v3 inventory layout");
 
 bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory)
 {
@@ -478,9 +487,13 @@ bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory)
         Pack p={.food=b[43],.effort=b[44],.product=b[45],.ticks=b[46]};
         memcpy(p.qty,b+24,19);
         if (b[3]>=3) p.qty[TORCH_ITEM]=b[53];
-        if (memcmp(b,"SV4",3) || (b[3]<1 || b[3]>4) || get(b+4)!=seed || get(b+8)!=s->seq ||
+        if (b[3]==5) {
+            p.qty[GRAVEL]=b[50]; p.qty[SPONGE]=b[55];
+            if (b[23]>63 || (b[23] && !(b[23]&1)) || (!b[23] && get(b+56))) { ok=false; break; }
+        }
+        if (memcmp(b,"SV4",3) || (b[3]<1 || b[3]>5) || get(b+4)!=seed || get(b+8)!=s->seq ||
             s->seq>=SV_LIMIT || crc(b,SV_END)!=get(b+SV_END) || !pack_valid(&p) ||
-            b[23]>1) { ok=false; break; }
+            (b[3]!=5 && b[23]>1)) { ok=false; break; }
         int slot=b[51],id=b[52];
         unsigned amount=b[3]>=3?b[54]:1;
         if (b[3]>=2) {
@@ -495,7 +508,16 @@ bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory)
         if (b[23]) {
             Change c={(int32_t)get(b+12),(int32_t)get(b+16),
                       MIN_Y+b[20]+256*b[21],b[22]};
-            Fall fall=b[3]==4?(Fall){b[55],b[56]}:(Fall){0};
+            Fall fall=b[3]==4?(Fall){b[55],b[56],0}:(Fall){0};
+            if (b[3]==5) {
+                uint32_t mask=get(b+56);
+                fall.gap=b[23]>>1;
+                if (mask) {
+                    fall.count=31-__builtin_clz(mask);
+                    if (!fall.count) { ok=false; break; }
+                    fall.gravel=mask^(1u<<fall.count);
+                }
+            }
             if (!fits(f,c,fall)) { ok=false; break; }
             publish(f,c,fall);
             if (c.mat==FURNACE) s->kiln=c;
@@ -516,7 +538,10 @@ static void sv_record(uint8_t *b,const Frontier *f,const Survival *s,unsigned se
 {
     memset(b,0,SV_SIZE);
     memcpy(b,"SV4\3",4);
-    if (fall.count) { b[3]=4; b[55]=fall.count; b[56]=fall.gap; }
+    b[3]=5;
+    b[50]=p.qty[GRAVEL]; b[55]=p.qty[SPONGE];
+    // Highest set bit marks the run length. Lower bits preserve gravel order.
+    if (fall.count) put(b+56,(1u<<fall.count)|fall.gravel);
     b[47]=s->life.hp;
     b[48]=s->life.clock;
     b[49]=s->life.clock>>8;
@@ -529,7 +554,7 @@ static void sv_record(uint8_t *b,const Frontier *f,const Survival *s,unsigned se
         put(b+16,c->z);
         put(b+20,(unsigned)(c->y-MIN_Y));
         b[22]=c->mat;
-        b[23]=1;
+        b[23]=1|(fall.gap<<1);
     }
     memcpy(b+24,p.qty,19);
     b[43]=p.food; b[44]=p.effort; b[45]=p.product; b[46]=p.ticks;
@@ -617,7 +642,10 @@ int survival_edit(Frontier *f,Survival *s,const World *src,World *dst,
         next.qty[drop]-=amount;
     }
     int rc=commit_pack(f,s,next,&c,slot,drop,amount,edit.fall);
-    if (rc==OKAY) wake_column(f,dst,edit.cell[0],edit.cell[2]);
+    if (rc==OKAY) {
+        if (edit.mat==SPONGE || h.material==SPONGE) flow_scan(f,dst,ox,oz);
+        else wake_column(f,dst,edit.cell[0],edit.cell[2]);
+    }
     return rc;
 }
 
@@ -693,6 +721,7 @@ static bool in_window(int x,int y,int z)
 static void offer(Flow *q,const World *w,int x,int y,int z,int m)
 {
     if (!in_window(x,y,z)) return;
+    if (m==WATER && (q->dry[z*SX+x]&(1u<<y))) return;
     int old=w->block[z][x][y];
     if (old && (!liquid(old) || old==m)) return;
     int t=m==LAVA;
@@ -719,14 +748,52 @@ static void wake_column(Frontier *f,const World *w,int x,int z)
     for (int y=0;y<SY;y++) wake(&f->flow,w,x,y,z);
 }
 
+// Mark the union of the five-cell cubes. Rebuilding on deletion preserves
+// overlaps. Only journal edits can introduce a sponge beyond the window.
+static void sponge_zone(Flow *q,int x,int y,int z)
+{
+    int lo=y<2?0:y-2, hi=y+2<SY?y+2:SY-1;
+    uint32_t mask=((1u<<(hi-lo+1))-1u)<<lo;
+    for (int k=z-2;k<=z+2;k++) for (int j=x-2;j<=x+2;j++)
+        if ((unsigned)k<SZ && (unsigned)j<SX) q->dry[k*SX+j]|=mask;
+}
+
+static void sponge_halo(const Frontier *f,Flow *q)
+{
+    for (unsigned i=0;i<f->count;i++) {
+        Change c=f->log[i];
+        if (c.mat!=SPONGE) continue;
+        int64_t x=(int64_t)c.x-q->ox,z=(int64_t)c.z-q->oz;
+        int y=c.y-f->base_y;
+        if (x < -2 || x>=SX+2 || z < -2 || z>=SZ+2 || y < -2 || y>=SY+2 ||
+            in_window(x,y,z)) continue;
+        // A later AIR or replacement must win over an old sponge record.
+        unsigned link=f->heads[bucket(c.x,c.y,c.z)];
+        while (link) {
+            Change v=f->log[link-1];
+            if (v.x==c.x && v.y==c.y && v.z==c.z) break;
+            link=f->next[link-1];
+        }
+        if (link==i+1) sponge_zone(q,x,y,z);
+    }
+}
+
 void flow_scan(Frontier *f,const World *w,int ox,int oz)
 {
     Flow *q=&f->flow;
     memset(q,0,sizeof(*q));
     q->ox=ox; q->oz=oz;
+    sponge_halo(f,q);
+    for (int z=0;z<SZ;z++) for (int x=0;x<SX;x++) for (int y=0;y<SY;y++)
+        if (w->block[z][x][y]==SPONGE) sponge_zone(q,x,y,z);
     for (int z=0;z<SZ;z++) for (int x=0;x<SX;x++) for (int y=0;y<SY;y++) {
         int m=w->block[z][x][y];
         if (!liquid(m)) continue;
+        if (m==WATER && (q->dry[z*SX+x]&(1u<<y))) {
+            q->bits[2][z*SX+x]|=1u<<y;
+            q->count[2]++;
+            continue;
+        }
         for (int k=0;k<5;k++)
             offer(q,w,x+sides[k][0],y+sides[k][1],z+sides[k][2],m);
     }
@@ -736,6 +803,7 @@ unsigned flow_pending(const Frontier *f)
 {
     const Flow *q=&f->flow;
     if (q->stopped || f->failed) return 0;
+    if (q->count[2]) return FLOW_DRAIN;
     return (q->count[0]?FLOW_WATER:0)|(q->count[1]?FLOW_LAVA:0);
 }
 
@@ -766,7 +834,7 @@ int flow_step(Frontier *f,Survival *s,const World *src,World *dst,
     bool stone=false;
     uint32_t mask=0;
     memcpy(dst->block,src->block,sizeof(src->block));
-    for (int t=1;t>=0;t--) {
+    for (int t=2;t>=0;t--) {
         if (!(due&(1u<<t))) continue;
         int fluid=t?LAVA:WATER;
         int budget=due==(FLOW_WATER|FLOW_LAVA)?FLOW_BATCH/2:FLOW_BATCH;
@@ -783,16 +851,21 @@ int flow_step(Frontier *f,Survival *s,const World *src,World *dst,
                 bits&=~bit;
                 budget--;
                 int old=dst->block[z][x][y];
-                if (liquid(old) && old!=fluid && player &&
+                if (t!=2 && liquid(old) && old!=fluid && player &&
                     player->pos[0]>x-.31f && player->pos[0]<x+1.31f &&
                     player->pos[2]>z-.31f && player->pos[2]<z+1.31f &&
                     player->pos[1]>y-1.76f && player->pos[1]<y+1) continue;
                 q->bits[t][i]&=~bit;
                 q->count[t]--;
-                if (old!=src->block[z][x][y] || (old && (!liquid(old) || old==fluid)) ||
-                    y+f->base_y<=MIN_Y || !supplied(dst,x,y,z,fluid)) continue;
-                int mat=old?ROCK:fluid;
-                if (old) stone=true;
+                if (old!=src->block[z][x][y] || y+f->base_y<=MIN_Y) continue;
+                int mat=AIR;
+                if (t==2) {
+                    if (old!=WATER || !(q->dry[i]&bit)) continue;
+                } else {
+                    if ((old && (!liquid(old) || old==fluid)) || !supplied(dst,x,y,z,fluid)) continue;
+                    mat=old?ROCK:fluid;
+                    if (old) stone=true;
+                }
                 dst->block[z][x][y]=mat;
                 if (!n) { first[0]=x; first[1]=y; first[2]=z; }
                 edits[n++]=(Change){q->ox+x,q->oz+z,f->base_y+y,mat};

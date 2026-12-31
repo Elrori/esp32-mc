@@ -2,7 +2,7 @@
 #include "frontier.h"
 
 // Terrain IDs stay stable. Additional item IDs never enter the voxel array.
-enum { FRUIT=12, BAR, MEAL, WOOD_PICK, STONE_PICK, METAL_PICK, KILN, TORCH_ITEM, ITEM_COUNT };
+enum { FRUIT=12, BAR, MEAL, WOOD_PICK, STONE_PICK, METAL_PICK, KILN, TORCH_ITEM, ITEM_COUNT=SPONGE+1 };
 enum { BAG, MAKE, FIRE, TABS, FINISH=TABS, PICKUP, CHECKPOINT };
 enum { OKAY, NEED, FULL, TOOL, RANGE_ERR, OCCUPIED, WAIT, STORAGE, SATIATED, UNUSABLE, NEAR_KILN, RESPAWN };
 enum { BAR_SIZE=7, STACK=64, COOK_TICKS=100 };
@@ -49,7 +49,7 @@ int survival_action(Frontier *f,Survival *s,Menu m);
 int survival_edit(Frontier *f,Survival *s,const World *src,World *dst,
                   int ox,int oz,const Player *p,bool place,unsigned mat);
 void bag_screen(uint16_t *pixels,int width,const Pack *pack,Menu m,int status);
-void bag_hud(uint16_t *pixels,int width,const Pack *pack,int slot,int status);
+void bag_hud(uint16_t *pixels,int width,const Pack *pack,int slot,int selected,int status);
 
 typedef struct { uint8_t blocks[BAR_SIZE],slot; } BuildBar;
 void build_defaults(BuildBar *bar);

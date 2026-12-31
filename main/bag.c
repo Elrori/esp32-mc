@@ -64,18 +64,18 @@ void bag_screen(uint16_t *v,int w,const Pack *p,Menu m,int status)
     label(v,w,5,110,"LEFT RIGHT TABS    B BACK",0xbdd7);
 }
 
-void bag_hud(uint16_t *v,int w,const Pack *p,int slot,int status)
+void bag_hud(uint16_t *v,int w,const Pack *p,int slot,int selected,int status)
 {
     char buf[48];
     for (int i=0;i<BAR_SIZE;i++) {
-        int x=(w-119)/2+i*17,id=hotbar[i];
+        int x=(w-119)/2+i*17,id=i==slot?selected:hotbar[i];
         rect(v,w,x,107,16,12,i==slot?0xffec:0x2104);
         rect(v,w,x+1,108,14,10,0x1082);
         rect(v,w,x+2,110,4,6,items[id].color);
         snprintf(buf,sizeof(buf),"%u",p->qty[id]);
         label(v,w,x+7,110,buf,0xffff);
     }
-    label(v,w,34,4,items[hotbar[slot]].name,0xffff);
+    label(v,w,34,4,items[selected].name,0xffff);
     rect(v,w,w-39,2,37,7,0x1082);
     rect(v,w,w-38,3,p->food*3,5,p->food<4?0xf986:0xfde0);
     if (status || p->product) {
@@ -86,9 +86,9 @@ void bag_hud(uint16_t *v,int w,const Pack *p,int slot,int status)
 }
 
 static const char *const names[MAT_COUNT]={"AIR","GRASS","SOIL","STONE","SAND",
-    "LOG","PINE","LEAVES","WATER","BRICK","SNOW","ORE","KILN","SLAB","DOUBLE","TORCH","ICE","LAVA"};
+    "LOG","PINE","LEAVES","WATER","BRICK","SNOW","ORE","KILN","SLAB","DOUBLE","TORCH","ICE","LAVA",[GRAVEL]="GRAVEL",[SPONGE]="SPONGE"};
 static const uint16_t swatch[MAT_COUNT]={0,0x9686,0xb389,0xb5da,0xf6ca,0xd449,
-    0x344a,0xfce6,0x467f,0xf34a,0xffff,0xfca8,0x9cf3,0xbb47,0xf34a,0xffe7,0x965f,0xfac0};
+    0x344a,0xfce6,0x467f,0xf34a,0xffff,0xfca8,0x9cf3,0xbb47,0xf34a,0xffe7,0x965f,0xfac0,[GRAVEL]=0x942f,[SPONGE]=0xfec5};
 
 void build_ui(uint16_t *v,int w,const BuildBar *bar,int row)
 {

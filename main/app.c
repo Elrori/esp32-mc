@@ -696,8 +696,10 @@ static void draw(void *arg)
                 player.speed[1]=0;
                 jump=false;
             }
-            if (w->slide.count && sand_offset(w->slide)>0) w->slide.age+=dt;
-            bool falling=sand_offset(w->slide)>0;
+            // The terrain worker copies active animations when staging an edit.
+            // Do not mutate ages while that snapshot is in use.
+            if (!busy) for (unsigned i=0;i<w->slide_count;i++)
+                if (sand_offset(w->slides[i])>0) w->slides[i].age+=dt;
             if (!walking || (pressed&SELECT)) mining=(Mining){0};
             unsigned building=BRICK;
             Hit target;
@@ -753,12 +755,14 @@ static void draw(void *arg)
                     }
                 }
                 building=survival?hotbar[slot]:bar.blocks[bar.slot];
+                if (survival && modifier && building==SAND) building=GRAVEL;
+                if (survival && modifier && building==TORCH_ITEM) building=SPONGE;
                 if (building==TORCH_ITEM) building=TORCH;
                 if (modifier && building==BRICK) building=SLAB;
                 // A sample chord owns L until release. A quick tap can swing
                 // but never bypasses the timer, even in walking demos.
-                bool placing=(pressed&R) && !falling;
-                bool aim=!sampled && !falling && selected && (keys&L) &&
+                bool placing=pressed&R;
+                bool aim=!sampled && selected && (keys&L) &&
                          !(keys&R) && !placing && !dead && now>=next_dig;
                 bool dig=false;
                 if (!busy) {
@@ -796,8 +800,8 @@ static void draw(void *arg)
                             .menu={PICKUP,take},.started=now};
                         busy=true;
                         xQueueSend(jobs,&job,portMAX_DELAY);
-                    } else if (pending && !dead && !falling && !mining.required && !(keys&(L|R))) {
-                        unsigned due=pending&((now>=water_at?FLOW_WATER:0)|
+                    } else if (pending && !dead && !mining.required && ((pending&FLOW_DRAIN) || !(keys&(L|R)))) {
+                        unsigned due=pending&(FLOW_DRAIN|(now>=water_at?FLOW_WATER:0)|
                                               (now>=lava_at?FLOW_LAVA:0));
                         if (due) {
                             if (due&FLOW_WATER) water_at=now+250000;
@@ -836,7 +840,7 @@ static void draw(void *arg)
             f.stats=render(w,camera,WIDTH,f.pixels,depth);
             if (walking) {
                 fragments(camera,WIDTH,f.pixels,depth,burst);
-                if (selected && !falling) {
+                if (selected && !falling_at(w,target.cell[0],target.cell[2])) {
                     unsigned cracks=mine_cracks(&mining);
 #ifdef CONFIG_MC_WORLD_TEST
                     if (cracks && !busy) strikes++;
@@ -854,7 +858,8 @@ static void draw(void *arg)
                 float swing=now-swing_start<240000?sinf((now-swing_start)*.00001308997f):0;
                 if (mining.required) swing=fabsf(sinf(mining.elapsed*.01309f));
                 unsigned held_id=building==KILN?FURNACE:building;
-                bool empty=survival && (!pack.qty[hotbar[slot]] || (building==KILN && state.kiln.mat));
+                unsigned shown_id=(building==GRAVEL || building==SPONGE)?building:hotbar[slot];
+                bool empty=survival && (!pack.qty[shown_id] || (building==KILN && state.kiln.mat));
                 if (empty || mining.required) {
                     int tool=survival?mine_tool(&pack,mining.material):0;
                     strike_hand(f.pixels,WIDTH,tool?tool-WOOD_PICK+1:0,swing);
@@ -871,7 +876,7 @@ static void draw(void *arg)
                     }
                     Pack shown=pack;
                     if (state.kiln.mat) shown.qty[KILN]=0;
-                    bag_hud(f.pixels,WIDTH,&shown,slot,status);
+                    bag_hud(f.pixels,WIDTH,&shown,slot,shown_id,status);
                     for (int y=11;y<15;y++) for (int x=0;x<40;x++)
                         f.pixels[y*WIDTH+WIDTH-42+x]=x<2*state.life.hp?0xf986:0x1082;
                 }

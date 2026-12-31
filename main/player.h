@@ -21,7 +21,7 @@ void player_step(const World *w,Player *p,Motion input);
 bool pick(const World *w,Camera camera,float reach,Hit *hit);
 // Commit the staged scene by swapping pointers only after success.
 bool edit(const World *src,World *stage,const Player *p,bool place,uint8_t material);
-typedef struct { uint8_t count,gap; } Fall;
+typedef struct { uint8_t count,gap; uint32_t gravel; } Fall;
 typedef struct { int cell[3]; uint8_t mat; Fall fall; } EditResult;
 bool stage_edit(const World *src,World *stage,const Player *p,bool place,uint8_t mat,
                 bool floor_locked,bool ceiling,EditResult *out);

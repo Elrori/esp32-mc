@@ -40,7 +40,7 @@ static void progression(void)
         pixels[0]=pixels[width*120+1]=123;
         for (int tab=0;tab<TABS;tab++) for (int i=0;i<menu_count(tab);i++)
             bag_screen(pixels+1,width,&p,(Menu){tab,i},OKAY);
-        bag_hud(pixels+1,width,&p,4,STORAGE);
+        bag_hud(pixels+1,width,&p,4,hotbar[4],STORAGE);
         assert(pixels[0]==123 && pixels[width*120+1]==123);
     }
 }

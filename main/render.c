@@ -68,7 +68,7 @@ void textures_init(void)
         {0,0,0},{125,183,66},{146,94,57},{133,132,143},{235,201,133},
         {115,70,43},{41,133,86},{239,150,37},{40,168,205},{181,130,95},
         {224,242,247},{167,99,70},{95,87,83},{146,94,57},
-        [ICE]={135,204,246},[LAVA]={242,84,11}
+        [ICE]={135,204,246},[LAVA]={242,84,11},[GRAVEL]={143,126,119},[SPONGE]={222,196,52}
     };
     sun=255;
     for (int m=0;m<TEXTURES;m++) {
@@ -88,6 +88,8 @@ void textures_init(void)
             if (m==LOG) value=(x+((r>>8)&1))%4+1;
             if (m==BRICK && (y%8==0 || (x+8*(y/8))%16==0)) value=0;
             if (m==ICE && ((x+y)%13==0 || (2*x+y)%23==0)) value=7;
+            if (m==GRAVEL) value=(r>>29);
+            if (m==SPONGE) value=((x/2*13+y/2*17+x/2*(y/2))%7<2)?0:5+(r>>31);
             if (m==LAVA) value=((x/3+y/3+x*y/13)%5<2)?7:1;
             if (m==WATER) value=((x/4+y*5)%11<2)?7:3;
             if (m==PINE || m==GOLD) value=(r>>15)&7;
@@ -463,16 +465,20 @@ Stats render(const World *world,Camera camera,int width,uint16_t *color,uint16_t
             }
         }
     }
-    SandSlide s=world->slide;
-    if (s.count) {
-        // Translate the eye in the column's local frame. Six surfaces
-        // share the terrain depth buffer, including at section boundaries.
-        v.eye[1]-=sand_offset(s);
+    for (unsigned i=0;i<world->slide_count;i++) {
+        SandSlide s=world->slides[i];
+        v.eye[1]=camera.y-sand_offset(s);
+        const uint8_t *col=world->block[s.z][s.x];
         int shade=world->above[s.z][s.x] || world->roof[s.z][s.x]>s.y+s.count;
-        for (int d=0;d<3;d++) for (int sign=-1;sign<=1;sign+=2) {
-            Quad q={{s.x,s.y,s.z},d,d==0?s.count:1,d==2?s.count:1,SAND,sign};
-            if (sign>0) q.start[d]+=d==1?s.count:1;
-            face(&v,&q,shade);
+        // Merge equal runs, skipping the internal caps between materials.
+        for (int y=s.y,end;y<s.y+s.count;y=end) {
+            for (end=y+1;end<s.y+s.count && col[end]==col[y];end++) {}
+            for (int d=0;d<3;d++) for (int sign=-1;sign<=1;sign+=2) {
+                if (d==1 && (sign<0?y!=s.y:end!=s.y+s.count)) continue;
+                Quad q={{s.x,y,s.z},d,d==0?end-y:1,d==2?end-y:1,col[y],sign};
+                if (sign>0) q.start[d]+=d==1?end-y:1;
+                face(&v,&q,shade);
+            }
         }
     }
     return v.stats;

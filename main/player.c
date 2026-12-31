@@ -227,7 +227,7 @@ bool stage_edit(const World *src,World *stage,const Player *p,bool place,uint8_t
 {
     Hit h;
     if (src==stage || !pick(src,eyes(p),5.f,&h)) return false;
-    if (place && (!mat || mat>=MAT_COUNT || mat==DOUBLE_SLAB)) return false;
+    if (place && (!mat || !valid_block(mat) || mat==DOUBLE_SLAB)) return false;
     resolve_edit(&h,place,&mat);
     if (place) {
         if (!inside(h.cell)) return false;
@@ -236,10 +236,17 @@ bool stage_edit(const World *src,World *stage,const Player *p,bool place,uint8_t
     }
     if (floor_locked && !h.cell[1]) return false;
     int x=h.cell[0],y=h.cell[1],z=h.cell[2];
+    if (falling_at(src,x,z)) return false;
+    if (mat==WATER) {
+        for (int k=z-2;k<=z+2;k++) for (int j=x-2;j<=x+2;j++)
+        for (int i=y-2;i<=y+2;i++)
+            if ((unsigned)k<SZ && (unsigned)j<SX && (unsigned)i<SY &&
+                src->block[k][j][i]==SPONGE) return false;
+    }
     const uint8_t *col=src->block[z][x];
     int top=y,bottom=y;
-    if (!place) while (top+1<SY && col[top+1]==SAND) top++;
-    if (mat==SAND || top>y) {
+    if (!place) while (top+1<SY && gravity_block(col[top+1])) top++;
+    if (gravity_block(mat) || top>y) {
         // Refuse incomplete columns at streaming boundaries. Never turn the
         // bottom of a transient window into a permanent invisible floor.
         if (top>y && top==SY-1 && !ceiling) return false;
@@ -249,17 +256,19 @@ bool stage_edit(const World *src,World *stage,const Player *p,bool place,uint8_t
     if (place) h.cell[1]=bottom;
     memcpy(out->cell,h.cell,sizeof(h.cell));
     out->mat=mat;
-    out->fall=(Fall){top-y,place?0:y-bottom};
+    out->fall=(Fall){top-y,place?0:y-bottom,0};
+    for (int i=0;i<top-y;i++)
+        if (col[y+1+i]==GRAVEL) out->fall.gravel|=1u<<i;
     memcpy(stage->block,src->block,sizeof(stage->block));
     if (top>y) {
         uint8_t *dst=stage->block[z][x];
-        memset(dst+bottom,SAND,top-y);
+        memcpy(dst+bottom,col+y+1,top-y);
         memset(dst+bottom+top-y,AIR,y-bottom+1);
         return !blocked(stage,p->pos) && mesh_slide(stage,src,
             (SandSlide){x,bottom,z,top-y,y-bottom+1,0});
     }
     stage->block[z][x][bottom]=mat;
-    if (mat==SAND && bottom<y)
+    if (gravity_block(mat) && bottom<y)
         return !blocked(stage,p->pos) && mesh_slide(stage,src,
             (SandSlide){x,bottom,z,1,y-bottom,0});
     return !blocked(stage,p->pos) && mesh_update(stage,src,h.cell);

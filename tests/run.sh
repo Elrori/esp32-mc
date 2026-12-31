@@ -49,3 +49,17 @@ gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c mai
 mkdir "$fixture/flow"
 (cd "$fixture/flow" && "$root/out/test-flow")
 python3 -B tools/compact_mc2.py "$fixture/flow/0000038e.MC2"
+gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c main/render.c tests/gravity.c -lm -o out/test-gravity
+mkdir "$fixture/gravity"
+(cd "$fixture/gravity" && "$root/out/test-gravity")
+python3 -B tools/compact_mc2.py "$fixture/gravity/0000038f.MC2" --out-dir "$fixture/export"
+python3 -B - "$fixture/export/0000038f.MC2" <<'PY'
+from pathlib import Path
+import sys
+from tools.compact_mc2 import decode
+state = decode(Path(sys.argv[1]).read_bytes(), 911)
+assert len(state) == 60
+for x in range(-4, 5, 2):
+    assert [state[x, y, 2][0] for y in range(9, 21)] == [20, 4, 20, 20, 4] + [0]*7
+print("Compacted mixed columns retain layer order and explicit air")
+PY

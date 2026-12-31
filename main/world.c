@@ -228,9 +228,13 @@ void video_set(Video video)
     if (video_valid(video)) active=video;
 }
 
-static bool moving(const SandSlide *s,const int p[3])
+static bool moving(const World *w,const int p[3])
 {
-    return p[0]==s->x && p[2]==s->z && p[1]>=s->y && p[1]<s->y+s->count;
+    for (unsigned i=0;i<w->slide_count;i++) {
+        const SandSlide *s=&w->slides[i];
+        if (p[0]==s->x && p[2]==s->z && p[1]>=s->y && p[1]<s->y+s->count) return true;
+    }
+    return false;
 }
 
 static uint32_t region(int x,int y,int z)
@@ -270,7 +274,19 @@ static bool build_mesh(World *w,const World *src,const int cell[3],SandSlide sli
     _Static_assert(SX%SECTION==0 && SY%SECTION==0 && SZ%SECTION==0,"whole sections");
     const int size[]={SX,SY,SZ};
     uint16_t mask[SECTION][SECTION];
-    w->slide=slide;
+    // Carry active columns into the staged mesh. Evicted or finished
+    // columns return to the ordinary greedy mesh, even for distant edits.
+    w->slide_count=0;
+    w->slides[0]=(SandSlide){0};
+    uint32_t restore=0;
+    if (slide.count) w->slides[w->slide_count++]=slide;
+    if (src) for (unsigned i=0;i<src->slide_count;i++) {
+        SandSlide old=src->slides[i];
+        if (sand_offset(old)>0 && w->slide_count<MAX_SLIDES)
+            w->slides[w->slide_count++]=old;
+        else for (int k=0;k<old.count;k++)
+            restore|=mesh_neighbours(old.x,old.y+k,old.z);
+    }
     bool refresh=slide.count || (regions && !cell);
     if (refresh) {
         memcpy(w->above,src->above,sizeof(w->above));
@@ -293,12 +309,10 @@ static bool build_mesh(World *w,const World *src,const int cell[3],SandSlide sli
         int origin[]={ox,oy,oz};
         Group *g=&w->group[w->groups];
         g->first=w->count;
-        int old[3]={0};
-        if (src) { old[0]=src->slide.x; old[2]=src->slide.z; }
         int region=((oz/SECTION)*(SX/SECTION)+ox/SECTION)*(SY/SECTION)+oy/SECTION;
         if (src && (regions?!(regions&(1u<<region)):
                     !dirty(origin,cell,light_changed || w->has_lights || src->has_lights)) &&
-            (!src->slide.count || !dirty(origin,old,false))) {
+            !(restore&(1u<<region))) {
             for (unsigned n=0;n<src->groups;n++) {
                 const Group *old=&src->group[n];
                 if (old->center[0]!=ox+SECTION/2 || old->center[1]!=oy+SECTION/2 ||
@@ -327,12 +341,12 @@ static bool build_mesh(World *w,const World *src,const int cell[3],SandSlide sli
                 for (int v=0;v<SECTION;v++) for (int u=0;u<SECTION;u++) {
                     p[d]=k; p[a]=i+u; p[b]=j+v;
                     int m=w->block[p[2]][p[0]][p[1]];
-                    if (slide.count && m==SAND && moving(&slide,p)) m=AIR;
+                    if (w->slide_count && gravity_block(m) && moving(w,p)) m=AIR;
                     p[d]=neighbor;
                     bool submerged=false;
                     if (m && neighbor>=0 && neighbor<size[d]) {
                         int other=w->block[p[2]][p[0]][p[1]];
-                        if (slide.count && other==SAND && moving(&slide,p)) other=AIR;
+                        if (w->slide_count && gravity_block(other) && moving(w,p)) other=AIR;
                         submerged=liquid(other) && !liquid(m);
                         if (submerged || m==TORCH || other==TORCH || (foliage(other) && !foliage(m))) other=0;
                         if (other && d==1) {

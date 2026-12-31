@@ -69,19 +69,19 @@ static void sequence(int width,int mat)
         int ms=i*40-320;
         if (ms>=0 && broken<0 && mine_tick(&m,&pack,&h,ms?40:0)) {
             assert(ms>=m.required && edit(&a,&b,&p,false,AIR));
-            assert(b.slide.count==1 && b.slide.drop==1);
+            assert(b.slides[0].count==1 && b.slides[0].drop==1);
             broken=i;
             w=&b;
             m=(Mining){0};
         }
-        if (broken>=0) w->slide.age=(i-broken)*.04f;
+        if (broken>=0) w->slides[0].age=(i-broken)*.04f;
         color[0]=color[width*VIEW_H+1]=0xbeef;
         render(w,c,width,color+1,depth);
         if (broken<0) {
             assert(w->block[43][32][13]==mat);
             target_face(c,width,color+1,depth,h.cell,h.normal,mine_cracks(&m),mat);
             if (m.required) strike_chips(c,width,color+1,depth,h.distance,mat,m.elapsed);
-        } else fragments(c,width,color+1,depth,(Debris){32.5f,13.5f,43.5f,w->slide.age,mat});
+        } else fragments(c,width,color+1,depth,(Debris){32.5f,13.5f,43.5f,w->slides[0].age,mat});
         strike_hand(color+1,width,m.required && mat==ROCK?2:0,fabsf(sinf(m.elapsed*.01309f)));
         if (m.required) for (int x=0;x<30;x++)
             color[1+68*width+width/2-15+x]=x*m.required<30*m.elapsed?0xffec:0x1082;
@@ -90,9 +90,9 @@ static void sequence(int width,int mat)
         capture(width,i);
 #endif
     }
-    assert(broken>0 && !sand_offset(w->slide));
+    assert(broken>0 && !sand_offset(w->slides[0]));
     assert(w->block[43][32][13]==SAND && !w->block[43][32][14]);
-    assert(edit(w,&a,&p,false,AIR) && !a.slide.count);
+    assert(edit(w,&a,&p,false,AIR) && !a.slides[0].count);
 }
 
 static void costs(void)
@@ -125,11 +125,11 @@ static void falling_depth(void)
     assert(mesh_build(&a));
     Player p={.pos={16.5f,13,16.5f}};
     assert(edit(&a,&b,&p,false,AIR));
-    assert(b.slide.count==2 && b.slide.drop==7);
+    assert(b.slides[0].count==2 && b.slides[0].drop==7);
     unsigned center=60*160+80;
     for (int step=0;step<=2;step++) {
-        b.slide.age=step*.375f;
-        float offset=sand_offset(b.slide);
+        b.slides[0].age=step*.375f;
+        float offset=sand_offset(b.slides[0]);
         Camera c={16.5f,8.5f+offset,16.5f,0,0};
         render(&b,c,160,color+1,depth);
         assert(depth[center]>3420 && depth[center]<3435);
@@ -141,7 +141,7 @@ static void falling_depth(void)
     // A distant edit must restore the previous column to the static mesh.
     memcpy(a.block,b.block,sizeof(a.block));
     a.block[54][54][10]=LOG;
-    assert(mesh_update(&a,&b,(int[]){54,10,54}) && !a.slide.count);
+    assert(mesh_update(&a,&b,(int[]){54,10,54}) && !a.slides[0].count);
     memcpy(b.block,a.block,sizeof(b.block));
     assert(mesh_build(&b) && b.count==a.count);
     assert(!memcmp(a.faces,b.faces,a.count*sizeof(Quad)));

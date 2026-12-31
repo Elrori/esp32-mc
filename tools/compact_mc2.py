@@ -19,14 +19,17 @@ def decode(data, seed):
     expanded = 0
     for i, (s, seq, x, z, packed, crc) in enumerate(RECORD.iter_unpack(data)):
         pos = i * RECORD.size
-        if s != seed or seq != i or zlib.crc32(data[pos:pos+20]) != crc:
+        mixed = packed >> 27 == 0x1D
+        gravel = s if mixed else 0
+        checksum = zlib.crc32(data[pos:pos+20]) ^ (seed if mixed else 0)
+        if (not s if mixed else s != seed) or seq != i or checksum != crc:
             raise ValueError(f"seed, sequence or CRC error at record {i}")
         count = gap = 0
         if packed >> 21 == 0x4D2:
             block = packed >> 17 & 15
-        elif packed >> 24 == 0xA5 and (packed >> 17 & 127) in (16, 17):
+        elif packed >> 24 == 0xA5 and (packed >> 17 & 127) in (16, 17, 20, 21):
             block = packed >> 17 & 127
-        elif packed >> 27 == 0x1C and (packed >> 17 & 31):
+        elif packed >> 27 in (0x1C, 0x1D) and (packed >> 17 & 31):
             count, gap = packed >> 17 & 31, packed >> 22 & 31
         else:
             raise ValueError(f"unsupported material or tag at record {i}")
@@ -35,7 +38,7 @@ def decode(data, seed):
                                    and -64 < y <= 319):
             raise ValueError(f"coordinate error at record {i}")
         expanded += 1 + count + gap
-        if expanded > LIMIT or count + gap >= 32 or y-gap <= -64 or y+count > 319:
+        if gravel >> count or expanded > LIMIT or count + gap >= 32 or y-gap <= -64 or y+count > 319:
             raise ValueError(f"invalid column or capacity at record {i}")
         # Expand a sand transaction to canonical single-cell overrides.
         # Explicit AIR must survive even when it covers seed or MC1 blocks.
@@ -43,8 +46,10 @@ def decode(data, seed):
             key = (x + (packed & 15), level, z + (packed >> 4 & 15))
             cell = packed
             if count:
-                block = 4 if level < y-gap+count else 0
-                cell = (0x4D2 << 21) | (block << 17) | ((level+64) << 8) | (packed & 255)
+                offset = level - (y - gap)
+                block = (20 if gravel >> offset & 1 else 4) if offset < count else 0
+                tag = (0xA5 << 24) if block == 20 else (0x4D2 << 21)
+                cell = tag | (block << 17) | ((level+64) << 8) | (packed & 255)
             latest[key] = (block, x, z, cell)
     return latest
 
