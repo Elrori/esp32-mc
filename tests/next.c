@@ -159,6 +159,7 @@ static void light_stress(void)
         memcpy(w.block,stage.block,sizeof(w.block));
         assert(mesh_build(&w) && w.count==stage.count);
         assert(!memcmp(stage.local,w.local,sizeof(w.local)));
+    assert(!memcmp(stage.sky,w.sky,sizeof(w.sky)));
         assert(!memcmp(stage.shade,w.shade,w.count));
         assert(!memcmp(stage.faces,w.faces,w.count*sizeof(Quad)));
     }
@@ -187,6 +188,7 @@ static void check_edit(int x,int y,int z,int m)
     w.block[z][x][y]=m;
     assert(mesh_build(&w) && w.count==stage.count && w.has_lights==stage.has_lights);
     assert(!memcmp(stage.local,w.local,sizeof(w.local)));
+    assert(!memcmp(stage.sky,w.sky,sizeof(w.sky)));
     assert(!memcmp(stage.shade,w.shade,w.count));
     assert(!memcmp(stage.faces,w.faces,w.count*sizeof(Quad)));
 }

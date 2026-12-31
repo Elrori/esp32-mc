@@ -163,6 +163,40 @@ static void light_window(World *w,const World *src,const int cell[3])
     }
 }
 
+// Direct columns are implicit. Only propagate into covered, transmissive cells.
+// A value of 7 is one step from outdoor light. At most eight calls deep.
+static void bounce(World *w,int x,int y,int z,int level)
+{
+    if ((unsigned)x>=SX || (unsigned)z>=SZ || (unsigned)y>=w->roof[z][x] ||
+        w->sky[z][x][y]>=level || !open_light(w->block[z][x][y])) return;
+    w->sky[z][x][y]=level;
+    if (--level) {
+        bounce(w,x-1,y,z,level); bounce(w,x+1,y,z,level);
+        bounce(w,x,y-1,z,level); bounce(w,x,y+1,z,level);
+        bounce(w,x,y,z-1,level); bounce(w,x,y,z+1,level);
+    }
+}
+
+static void skylight(World *w,const World *src,const int cell[3])
+{
+    if (src) {
+        int x=cell[0],y=cell[1],z=cell[2];
+        if (open_light(src->block[z][x][y])==open_light(w->block[z][x][y])) {
+            memcpy(w->sky,src->sky,sizeof(w->sky));
+            return;
+        }
+    }
+    memset(w->sky,0,sizeof(w->sky));
+    for (int z=0;z<SZ;z++) for (int x=0;x<SX;x++) {
+        int end=w->roof[z][x],start=end;
+        if (x && w->roof[z][x-1]<start) start=w->roof[z][x-1];
+        if (x+1<SX && w->roof[z][x+1]<start) start=w->roof[z][x+1];
+        if (z && w->roof[z-1][x]<start) start=w->roof[z-1][x];
+        if (z+1<SZ && w->roof[z+1][x]<start) start=w->roof[z+1][x];
+        for (int y=start;y<end;y++) bounce(w,x,y,z,7);
+    }
+}
+
 // Sky changes affect an entire column. A torch can affect sections diagonally.
 static bool dirty(const int origin[3],const int cell[3],bool lit)
 {
@@ -183,7 +217,8 @@ static int exposure(const World *w,int x,int y,int z)
     int local=w->has_lights && (unsigned)y<SY?w->local[z][x][y]:0;
     // Dense rooms use fewer brightness bands, preserving shadow and reach.
     int level=w->compact && local ? (local>=5?3:1) : (local+1)/2;
-    return (sky?0:1) | (level<<1);
+    int indirect=!sky && (unsigned)y<SY?w->sky[z][x][y]:0;
+    return (sky?0:1) | (level<<1) | (indirect<<4);
 }
 
 // The renderer changes settings only at an idle terrain queue boundary.
@@ -210,6 +245,10 @@ static bool build_mesh(World *w,const World *src,const int cell[3],SandSlide sli
         memcpy(w->above,src->above,sizeof(w->above));
         light_window(w,NULL,NULL);
     } else light_window(w,src,cell);
+    skylight(w,slide.count?NULL:src,cell);
+    bool light_changed=slide.count || (src &&
+        open_light(src->block[cell[2]][cell[0]][cell[1]])!=
+        open_light(w->block[cell[2]][cell[0]][cell[1]]));
     w->batched=false;
     w->video=active;
     w->compact=active.light==LIGHT_FAST || (active.light==LIGHT_AUTO && w->has_lights>=32);
@@ -224,7 +263,7 @@ static bool build_mesh(World *w,const World *src,const int cell[3],SandSlide sli
         g->first=w->count;
         int old[3]={0};
         if (src) { old[0]=src->slide.x; old[2]=src->slide.z; }
-        if (src && !dirty(origin,cell,w->has_lights || src->has_lights) &&
+        if (src && !dirty(origin,cell,light_changed || w->has_lights || src->has_lights) &&
             (!src->slide.count || !dirty(origin,old,false))) {
             for (unsigned n=0;n<src->groups;n++) {
                 const Group *old=&src->group[n];

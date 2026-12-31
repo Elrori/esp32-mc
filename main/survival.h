@@ -55,3 +55,4 @@ int build_count(void);
 bool build_load(BuildBar *bar,const char *path);
 bool build_save(const BuildBar *bar,const char *path);
 void build_ui(uint16_t *pixels,int width,const BuildBar *bar,int row);
+void title_screen(uint16_t *v,int w,int row,bool paused,bool loading,bool failed,bool card);

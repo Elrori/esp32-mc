@@ -39,6 +39,7 @@ typedef struct {
     Quad faces[MAX_QUADS];
     unsigned count, exposed;
     uint8_t above[SZ][SX],roof[SZ][SX];
+    uint8_t sky[SZ][SX][SY];
     uint8_t local[SZ][SX][SY],shade[MAX_QUADS];
     unsigned has_lights; // number of emitters in the active window
     bool compact;

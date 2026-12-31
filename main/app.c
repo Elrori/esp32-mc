@@ -1,4 +1,5 @@
 #include "lcd.h"
+#include "esp_rom_uart.h"
 #include "survival.h"
 #include "driver/gpio.h"
 #include "esp_heap_caps.h"
@@ -299,6 +300,13 @@ static void draw(void *arg)
     int option=-1,feedback=0;
     EXIT_BUS();
     ESP_LOGI("atlas","SD tiles=%d",imported);
+    bool home=true,failed=false,wait_release=false;
+    int row=0,serial=0;
+#ifdef CONFIG_MC_WORLD_TEST
+    home=false;
+#else
+    ESP_LOGI("menu","title ready");
+#endif
     unsigned scene=VALLEY,pattern=0,loaded=SCENES;
     bool automatic=true,walking=false,jump=false;
     bool busy=false,exploring=false,disk=false,fault=false;
@@ -342,10 +350,18 @@ static void draw(void *arg)
         float dt=clamp((now-previous)*.000001f,0,.1f);
         int64_t last_frame=previous;
         previous=now;
-        if (burst.material) burst.age+=dt;
+        if (wait_release) {
+            wait_release=!!(keys&(A|B|START|L|R));
+            keys&=~(A|B|START|L|R);
+            if (wait_release) pressed&=~(A|B|START|L|R);
+        }
+        if (!home && burst.material) burst.age+=dt;
         if (busy && (unsigned)(now-last_frame)>worst) worst=(unsigned)(now-last_frame);
         if (busy && xQueueReceive(finished,&job,0)==pdTRUE) {
             busy=false;
+            if (job.kind==LOAD && !job.ok) {
+                failed=home=true; dead=false; exploring=walking=survival=false;
+            }
             if (job.kind==CHANGE) next_dig=now+120000;
             mining=(Mining){0};
             disk=job.disk;
@@ -374,6 +390,8 @@ static void draw(void *arg)
                 oy=job.oy+job.dy;
                 oz=job.oz+job.dz;
                 if (job.kind==LOAD) {
+                    home=failed=false;
+                    keys=pressed=0;
                     exploring=true;
                     hover=false;
                     survival=job.survival;
@@ -387,8 +405,8 @@ static void draw(void *arg)
                     player.yaw=3.14159265f;
                     player.pitch=-.12f;
                     if (!walking) {
-                        ESP_LOGW("terrain","no spawn, returning to demo");
-                        exploring=survival=false;
+                        ESP_LOGW("terrain","no spawn, returning to title");
+                        exploring=survival=false; home=failed=true;
                     }
                     jump=false;
                     debt=0;
@@ -435,7 +453,56 @@ static void draw(void *arg)
             }
         }
 #endif
-        if (!busy && !bag && chooser<0 && !pattern && (exploring || loaded==scene) &&
+        // Start pauses normal play. Diagnostics are opt-in from the title.
+        if (!busy && option<0 && !home && !bag && chooser<0 && !dead) {
+            if (exploring && ((pressed&START) || ((pressed&MENU) && !(keys&B)))) {
+                home=true; row=0; pressed=0;
+            } else if (!exploring && (pressed&SELECT) && (keys&B)) {
+                home=true; row=0; pressed=0; pattern=0; walking=false;
+            }
+        }
+        if (home && option<0 && !busy) {
+            jump=false; debt=0; mining=(Mining){0}; sampled=false;
+            bool demo=false;
+            if (!exploring) {
+                // The emulator injects this UART token only at the title.
+                static const char token[]="MCBENCH";
+                uint8_t ch;
+                if (!esp_rom_output_rx_one_char(&ch)) {
+                    if (ch==token[serial]) serial++;
+                    else serial=0;
+                    if (!token[serial]) { demo=true; serial=0; }
+                }
+                if ((keys&(L|R))==(L|R) && (pressed&(L|R))) demo=true;
+            }
+            if (demo) {
+                wait_release=!!(keys&(L|R));
+                home=false; scene=VALLEY; loaded=SCENES; automatic=true;
+                pattern=0; failed=false; origin=now; pressed=keys=0;
+            } else if (exploring && (pressed&(B|START))) {
+                wait_release=true;
+                home=false; pressed=keys=0;
+            } else if (pressed&(UP|DOWN)) {
+                row=(row+((pressed&UP)?2:1))%3;
+            } else if (pressed&(A|START)) {
+                failed=false; serial=0; wait_release=true;
+                if (row==2) { option=0; feedback=0; draft=current; }
+                else if (exploring) {
+                    if (!row) home=false;
+                    else {
+                        exploring=survival=walking=hover=false;
+                        loaded=SCENES; row=0; burst=(Debris){0};
+                    }
+                } else {
+                    job=(Request){.kind=LOAD,.bar=bar,.survival=row==0,.state=state,
+                        .pack=pack,.dst=stage,.ox=-32,.oz=-32,.started=now};
+                    xQueueSend(jobs,&job,portMAX_DELAY);
+                    busy=true; worst=0;
+                }
+                pressed=keys=0;
+            }
+        }
+        if (!home && !busy && !bag && chooser<0 && !pattern && (exploring || loaded==scene) &&
             option<0 && (pressed&MENU) && (keys&B)) {
             option=0; feedback=0; draft=current; pressed=0;
         }
@@ -452,7 +519,7 @@ static void draw(void *arg)
             } else if (pressed&A) {
                 video_set(draft);
                 bool ok=true;
-                if (draft.light!=current.light) {
+                if ((!home || exploring) && draft.light!=current.light) {
                     memcpy(stage->block,w->block,sizeof(w->block));
                     memcpy(stage->above,w->above,sizeof(w->above));
                     ok=mesh_window(stage);
@@ -461,7 +528,7 @@ static void draw(void *arg)
                 if (!ok) { video_set(current); feedback=1; }
                 else {
                     current=draft;
-                    w->video=current;
+                    if (!home || exploring) w->video=current;
                     ENTER_BUS();
                     bool saved=card && video_save(current,"/sd/VIDEO.CFG");
                     EXIT_BUS();
@@ -479,6 +546,13 @@ static void draw(void *arg)
             }
             now=previous=last_frame=esp_timer_get_time();
         }
+        if (home) {
+            title_screen(f.pixels,WIDTH,row,exploring,busy,failed,card);
+            f.pattern=3;
+            xQueueSend(ready,&f,portMAX_DELAY);
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
         if (!busy && dead) { keys=A; pressed=START; }
         if ((pressed&START) && (keys&(A|B))) {
             job=(Request){.kind=LOAD,.bar=bar,.survival=!!(keys&A),.state=state,.died=dead,.pack=pack,.dst=stage,.ox=-32,.oz=-32,.started=now};
@@ -487,11 +561,11 @@ static void draw(void *arg)
             worst=0;
             pressed=0;
         }
-        if (!bag && chooser<0 && (pressed&MENU)) {
+        if (!exploring && !bag && chooser<0 && (pressed&MENU)) {
             pattern=(pattern+1)%3;
             mining=(Mining){0};
         }
-        if (pressed&START) {
+        if (!exploring && (pressed&START)) {
             mining=(Mining){0};
             scene=exploring?VALLEY:(scene+1)%SCENES;
             burst=(Debris){0};
@@ -789,8 +863,7 @@ void app_main(void)
 #endif
     lcd_init();
     ESP_LOGI("bench","psram=%u view=%dx%d",(unsigned)esp_psram_get_size(),WIDTH,VIEW_H);
-    lcd_present(NULL,1,0);
-    vTaskDelay(pdMS_TO_TICKS(1500));
+
     available=xQueueCreate(2,sizeof(uint16_t *));
     ready=xQueueCreate(1,sizeof(Frame));
     ESP_ERROR_CHECK(available && ready ? ESP_OK : ESP_ERR_NO_MEM);

@@ -26,7 +26,7 @@ static unsigned sun=255;
 static uint16_t original[4][TEXTURES][8];
 static const int light[]={139,183,213,255};
 static uint8_t tiles[TEXTURES][256];
-static uint16_t palette[32][TEXTURES][8];
+static uint16_t palette[60][TEXTURES][8];
 static uint8_t waves[256];
 static unsigned phase;
 static void prepare_tiles(void)
@@ -113,6 +113,11 @@ void textures_init(void)
     prepare_tiles();
 }
 
+static unsigned sky_factor(int step)
+{
+    return 54+(sun>54?(sun-54)*step/8:0);
+}
+
 void daylight(unsigned level)
 {
     if (level>255) level=255;
@@ -121,13 +126,13 @@ void daylight(unsigned level)
     sun=level;
     // 4 directions per bank: sun, shadow, 4 torch levels, 2 fog bands.
     const unsigned factors[]={sun,54,91,144,195,255,sun,sun};
-    for (int bank=0;bank<8;bank++) {
+    for (int bank=0;bank<15;bank++) {
         if (bank>0 && bank<6 && !fresh) continue;
-        unsigned f=factors[bank];
+        unsigned f=bank<8?factors[bank]:sky_factor(bank-7);
         for (int l=0;l<4;l++) for (int m=0;m<TEXTURES;m++) for (int t=0;t<8;t++) {
             unsigned c=original[l][m][t];
             unsigned r=(c>>11)*f/255,g=((c>>5)&63)*f/255,b=(c&31)*f/255;
-            if (bank>=6) {
+            if (bank==6 || bank==7) {
                 unsigned mix=bank-5;
                 r=(r*(4-mix)+mix*18*f/255)/4;
                 g=(g*(4-mix)+mix*48*f/255)/4;
@@ -366,9 +371,11 @@ static void face(View *v,const Quad *q,int shade)
     if (d==1 && mat==LOG) mat=LOG_END;
     if (d==1 && mat==GRASS && q->sign<0) mat=EARTH;
     int light=d==1?(q->sign>0?3:0):(d==0?2:1);
-    int torch=shade>>1;
+    int torch=(shade>>1)&7, indirect=shade>>4;
     int bank=shade&1;
-    if (torch && (bank || (unsigned)(torch*52+47)>sun)) bank=1+torch;
+    if (indirect) bank=7+indirect;
+    static const unsigned glow[]={0,91,144,195,255};
+    if (torch && glow[torch]>(bank?sky_factor(indirect):sun)) bank=1+torch;
     if (v->fog && !bank && z0>19.f) bank=z0>27.f?7:6;
     light+=bank*4;
     polygon(v,near?clipped:raw,n,mat,light);
@@ -561,7 +568,8 @@ void held_block(uint16_t *pixels,int width,unsigned material,float swing)
     int side=mat==GRASS?SIDE_GRASS:mat;
     int top=mat==LOG?LOG_END:mat;
     int height=material==SLAB?6:12;
-    int x0=width-17-(int)(12*swing),y0=87-(int)(9*swing);
+    strike_hand(pixels,width,0,swing);
+    int x0=width-27-(int)((width/2-27)*.70f*swing),y0=72-(int)(15*swing);
     if (material==TORCH) {
         for (int y=0;y<18;y++) for (int x=-2;x<2;x++)
             pixels[(y0+y-3)*width+x0+x]=sample_tile(TORCH,23,x,11-y*2/3);
@@ -608,44 +616,77 @@ void fragments(Camera c,int width,uint16_t *pixels,const uint16_t *depth,Debris 
     }
 }
 
-// A gloved fist and cuff, or the automatically selected pick. Pivot the
-// shaft around the wrist, moving the head through an arc toward the target.
+// A camera-space view model. All parts share the wrist transform. Draw the
+// convex parts from fingers to elbow after the world, without touching its Z.
+typedef struct { float x,y; } ScreenPoint;
+typedef struct { float x,y,z,sy,cy,sp,cp,sr,cr; } Wrist;
+
+static ScreenPoint project_hand(Wrist a,float x,float y,float z,int width)
+{
+    float u=x*a.cr-y*a.sr,v=x*a.sr+y*a.cr;
+    float d=z*a.cp-v*a.sp;
+    float k=FOCUS/(a.z+d*a.cy-u*a.sy);
+    return (ScreenPoint){width*.5f+(a.x+u*a.cy+d*a.sy)*k,
+                         VIEW_H*.5f+(a.y+v*a.cp+z*a.sp)*k};
+}
+
+static void flat_quad(uint16_t *dst,int width,ScreenPoint p[4],uint16_t ink)
+{
+    if ((p[1].x-p[0].x)*(p[2].y-p[0].y)<=(p[2].x-p[0].x)*(p[1].y-p[0].y)) return;
+    int left[VIEW_H],right[VIEW_H],lo=VIEW_H,hi=0;
+    for (int i=0;i<4;i++) {
+        ScreenPoint a=p[i],b=p[(i+1)%4];
+        int *bound=a.y<b.y?right:left;
+        if (a.y>b.y) { ScreenPoint t=a;a=b;b=t; }
+        int y=(int)ceilf(a.y-.5f),end=(int)ceilf(b.y-.5f);
+        if (y<0) y=0;
+        if (end>VIEW_H) end=VIEW_H;
+        if (end<=y) continue;
+        float dx=(b.x-a.x)/(b.y-a.y),x=a.x+(y+.5f-a.y)*dx;
+        if (y<lo) lo=y;
+        if (end>hi) hi=end;
+        for (;y<end;y++,x+=dx) bound[y]=(int)ceilf(x-.5f);
+    }
+    for (int y=lo;y<hi;y++) {
+        int end=right[y]<width?right[y]:width;
+        for (int x=left[y]<0?0:left[y];x<end;x++) dst[y*width+x]=ink;
+    }
+}
+
+static void part(uint16_t *dst,int width,Wrist a,float x,float y,float z,
+                 float dx,float dy,float dz,uint16_t base)
+{
+    static const uint8_t faces[6][4]={{0,1,3,2},{4,6,7,5},{0,4,5,1},
+                                      {2,3,7,6},{0,2,6,4},{1,5,7,3}};
+    static const int gain[]={192,164,255,115,204,146};
+    ScreenPoint corners[8];
+    for (int i=0;i<8;i++)
+        corners[i]=project_hand(a,x+(i&1?dx:0),y+(i&2?dy:0),z+(i&4?dz:0),width);
+    for (int i=0;i<6;i++) {
+        ScreenPoint p[4];
+        for (int j=0;j<4;j++) p[j]=corners[faces[i][j]];
+        int f=gain[i]*(160+sun*95/255)/255;
+        flat_quad(dst,width,p,rgb((base>>11)*8*f/255,((base>>5)&63)*4*f/255,(base&31)*8*f/255));
+    }
+}
+
 void strike_hand(uint16_t *pixels,int width,int tool,float swing)
 {
-    int x0=width-21-(int)(swing*(width/2-31)),y0=88-(int)(17*swing);
+    float yaw=-.48f+.31f*swing,pitch=-.56f+.30f*swing,roll=-.18f-.64f*swing;
+    Wrist a={(width*.5f-22)*(1-.69f*swing),27-18*swing,96+14*swing,
+             sinf(yaw),cosf(yaw),sinf(pitch),cosf(pitch),sinf(roll),cosf(roll)};
     if (tool>0 && tool<=3) {
-        float angle=1.24f*swing-.33f;
-        float s=sinf(angle),c=cosf(angle);
-        const uint16_t head[]={0,0xe50c,0xd6db,0xfba6};
-        for (int t=0;t<=24;t++) for (int u=-12;u<=12;u++) {
-            int edge=abs(u),blade=20-edge*edge/24;
-            bool metal=t>=blade && t<=blade+3-edge/4;
-            if (!metal && (edge>1 || t>22)) continue;
-            int x=x0+(int)roundf(u*c-t*s),y=y0-(int)roundf(t*c+u*s);
-            if ((unsigned)x>=(unsigned)(width-1) || (unsigned)y>=VIEW_H-1) continue;
-            uint16_t color=metal?head[tool]:0xa3a5;
-            if (metal?t==blade:u==1) color=(color>>1)&0x7bef;
-            pixels[y*width+x]=pixels[y*width+x+1]=pixels[(y+1)*width+x]=color;
-        }
+        static const uint16_t metal[]={0,0xef0e,0xdefb,0xfd48};
+        part(pixels,width,a,-6,-30,1,4,44,4,0xc489);
+        part(pixels,width,a,-16,-32,0,25,5,6,metal[tool]);
+        part(pixels,width,a,-20,-29,0,5,6,6,metal[tool]);
+        part(pixels,width,a,8,-29,0,5,6,6,metal[tool]);
     }
-    // Tapered sleeve, leather glove, knuckles and thumb.
-    for (int y=VIEW_H-1;y>=y0-8;y--) {
-        int t=y-y0;
-        int center=x0+(t>4?(t-4)*(width+2-x0)/(VIEW_H-y0-4):0);
-        int half=t<0?9+t/3:t<8?9:8+t/7;
-        for (int i=-half;i<=half;i++) {
-            int x=center+i;
-            if ((unsigned)x>=(unsigned)width) continue;
-            uint16_t ink;
-            if (t<6) {
-                ink=t<-4?0xf650:i<3?0xc426:0x82c4;
-                if (t<0 && (i+9)%4==0) ink=0x82c4;
-                if (i<-4 && t>=-2 && t<4) ink=0xe56b;
-            } else if (t<10) ink=i<4?0xf76f:0xb566;
-            else ink=i<0?0x348f:i<6?0x2350:0x1229;
-            pixels[y*width+x]=abs(i)==half?0x18c3:ink;
-        }
-    }
+    part(pixels,width,a,-10,-10,-6,20,20,19,0xfcce);
+    part(pixels,width,a,-11,-4,-5,5,9,13,0xf5f1);
+    part(pixels,width,a,-10,-10,-12,20,20,6,0xeeb4);
+    part(pixels,width,a,-10,-10,-17,20,20,5,0x142d);
+    part(pixels,width,a,-10,-10,-72,20,20,55,0x35b7);
 }
 
 // Small impacts on the near side of the face. Only a successful commit

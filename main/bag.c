@@ -137,3 +137,64 @@ void video_screen(uint16_t *v,int w,Video video,int row,int message)
                     "UP DOWN TO SELECT",message?0xfbc7:0xbdd7);
     label(v,w,6,106,"A APPLY    B BACK",0x6ff9);
 }
+
+// Layered pixel landscape, drawn directly at game resolution. No world or SD
+// content is required to navigate the title screen.
+void title_screen(uint16_t *v,int w,int row,bool paused,bool loading,bool failed,bool card)
+{
+    static const uint16_t sky[]={0x2476,0x3d19,0x5dba,0x867b,0xb73c,0xff78};
+    for (int y=0;y<60;y++) rect(v,w,0,y,w,1,sky[y/10]);
+    rect(v,w,w-24,34,12,12,0xffda);
+    for (int x=0;x<w;x++) {
+        int t=(x/3+6)%24,u=(x/4+1)%19;
+        int ridge=32+(t<12?t:24-t)*2;
+        int hill=48+(u<10?u:19-u)*2;
+        rect(v,w,x,ridge,1,66-ridge,ridge<38?0xd75c:0x6414);
+        rect(v,w,x,hill,1,68-hill,0x2baf);
+        for (int y=68;y<120;y++)
+            v[y*w+x]=y<88?(((x/4+y*7)%13==0)?0x5595:0x2493):0x196a;
+    }
+    for (int side=0;side<2;side++) for (int i=0;i<4;i++) {
+        int x=7+i*9,y=43+((i*17+side*9)%27);
+        if (side) x=w-8-i*9;
+        rect(v,w,x-1,y,3,90-y,0x1946);
+        for (int k=0;k<5;k++) {
+            int r=k+2;
+            rect(v,w,x-r,y+k*5,2*r+1,7,0x1249);
+            rect(v,w,x-r,y+k*5,r,3,0x246b);
+        }
+    }
+    for (int x=0;x<w;x++) {
+        int edge=x<w/2?x:w-1-x,y=81+(edge/9)*4;
+        rect(v,w,x,y,1,120-y,0x10e5);
+        rect(v,w,x,y,1,3,0x3429);
+    }
+    const char *name="ESPMC";
+    for (int layer=0;layer<3;layer++) for (int n=0;n<5;n++) {
+        unsigned glyph=font[name[n]-'A'+10];
+        for (int j=0;j<5;j++) for (int i=0;i<3;i++) if (glyph&(1u<<(14-j*3-i))) {
+            int x=w/2-40+16*n+i*4+(n>=3?4:0),y=10+j*4;
+            if (!layer) rect(v,w,x-1,y-1,6,9,0x10c5);
+            else if (layer==1) rect(v,w,x,y+2,4,4,n<3?0x642f:0x9445);
+            else rect(v,w,x,y,4,4,n<3?0xefde:0xff2b);
+        }
+    }
+    static const char *const names[]={"SURVIVAL","CREATIVE","SETTINGS","RESUME","MAIN MENU","SETTINGS"};
+    for (int i=0;i<3;i++) {
+        int y=43+17*i,x=w/2-40;
+        bool sel=i==row;
+        rect(v,w,x,y,80,15,0x1084);
+        rect(v,w,x+1,y+1,78,12,sel?0xb7d0:0x6bd0);
+        rect(v,w,x+1,y+2,78,11,sel?0x2c8b:0x2148);
+        const char *s=names[i+(paused?3:0)];
+        if (sel && loading) s="LOADING";
+        int len=0;
+        while (s[len]) len++;
+        label(v,w,w/2-2*len,y+5,s,0xffff);
+        if (sel) for (int k=0;k<3;k++) rect(v,w,x+6+k,y+5+k,1,5-2*k,0xffed);
+    }
+    rect(v,w,w/2-38,96,76,10,0x10e5);
+    label(v,w,w/2-34,98,"UP DOWN  A SELECT",0xefde);
+    if (failed) label(v,w,w/2-22,109,"LOAD FAILED",0xfc08);
+    else if (!card) label(v,w,w/2-28,109,"NO SD  RAM ONLY",0xfe0a);
+}

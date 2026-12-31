@@ -24,6 +24,7 @@ import subprocess,sys,re,signal,os
 mode=sys.argv[2]
 args=['esp-emu','--chip','esp32s3','--psram-size','8M','--firmware',sys.argv[1]]
 if mode: args+=['--sd','card.img'+os.environ.get('SD_ROUTE',',cs=15')]
+else: args+=['--inject-on','title ready','--inject','MCBENCH']
 p=subprocess.Popen(args,
                    stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace')
 signal.signal(signal.SIGALRM, lambda *_: p.kill())
