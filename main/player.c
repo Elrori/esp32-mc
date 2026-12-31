@@ -41,18 +41,29 @@ bool player_blocked(const World *w,const Player *p) { return blocked(w,p->pos); 
 
 bool spawn_player(const World *w,Player *p)
 {
-    // Search around the central corridor, including floors below a cave roof.
-    for (int r=0;r<16;r++) {
-        int x=SX/2+(r%2?-(r+1)/2:r/2),z=SZ/2;
+    // Prefer dry ground, then a swimmable surface. Never spawn in lava.
+    // Search in expanding squares so a flooded row cannot hide nearby land.
+    Player swimmer={0};
+    for (int r=0;r<=SX/2;r++)
+    for (int dz=-r;dz<=r;dz++) for (int dx=-r;dx<=r;dx++) {
+        if (dx!=-r && dx!=r && dz!=-r && dz!=r) continue;
+        int x=SX/2+dx,z=SZ/2+dz;
+        if ((unsigned)x>=SX || (unsigned)z>=SZ) continue;
         for (int y=SY-2;y>0;y--) {
+            const uint8_t *col=w->block[z][x];
+            if (col[y]!=AIR || col[y+1]!=AIR) continue;
             Player q={.pos={x+.5f,y,z+.5f},.pitch=-.45f,.grounded=true};
-            q.pos[1]=y-1+block_height(w->block[z][x][y-1]);
-            if (solid(w,x,y-1,z) && w->block[z][x][y]==AIR && !blocked(w,q.pos)) {
-                *p=q;
-                return true;
+            if (col[y-1]==WATER && !swimmer.pos[0]) {
+                swimmer=q;
+                swimmer.grounded=false;
+                swimmer.pos[1]-=.5f;
             }
+            if (!solid(w,x,y-1,z)) continue;
+            q.pos[1]=y-1+block_height(col[y-1]);
+            if (!blocked(w,q.pos)) { *p=q; return true; }
         }
     }
+    if (swimmer.pos[0]) { *p=swimmer; return true; }
     return false;
 }
 

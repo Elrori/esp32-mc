@@ -206,7 +206,12 @@ static void terrain(void *arg)
             r.ok=r.status==OKAY;
         } else if (r.kind==CHANGE)
             r.ok=frontier_edit(f,r.src,r.dst,r.ox,r.oz,&r.player,r.place,r.material);
-        else
+        else if (r.kind==LOAD) {
+            r.ok=frontier_start(f,r.dst,&r.player,&r.ox,&r.oz);
+            if (!r.ok) ESP_LOGE("terrain","no usable spawn window, mode=%d changes=%u",r.survival,f->count);
+            else ESP_LOGI("terrain","spawn mode=%d at %d,%d,%d",r.survival,
+                r.ox+(int)r.player.pos[0],(int)r.player.pos[1],r.oz+(int)r.player.pos[2]);
+        } else
             r.ok=frontier_window(f,r.dst,r.ox+r.dx,r.oy+r.dy,r.oz+r.dz);
         if (r.survival) { r.pack=game.pack; r.state=game; }
         r.pending=flow_pending(f);
@@ -418,15 +423,12 @@ static void draw(void *arg)
                     if (!survival) bar=job.bar;
                     bag=false;
                     loaded=SCENES;
-                    walking=spawn_player(w,&player);
+                    player=job.player;
+                    walking=true;
                     peak=player.pos[1]+oy;
                     dead=hurt=false; burn=0;
                     player.yaw=3.14159265f;
                     player.pitch=-.12f;
-                    if (!walking) {
-                        ESP_LOGW("terrain","no spawn, returning to title");
-                        exploring=survival=false; home=failed=true;
-                    }
                     jump=false;
                     debt=0;
                     pattern=0;

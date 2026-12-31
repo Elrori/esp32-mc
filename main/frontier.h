@@ -14,6 +14,8 @@ enum { FLOW_WATER=1, FLOW_LAVA=2, FLOW_DRAIN=4, FLOW_BATCH=24, FLOW_RESERVE=2048
 typedef struct {
     // One bit per target, no heap allocations or duplicate queue entries.
     uint32_t bits[3][SX*SZ],dry[SX*SZ];
+    // Zero is a spring. Levels 1..7 are horizontal flow, 8 is falling.
+    uint8_t level[SZ][SX][SY];
     unsigned count[3],cursor[3];
     int ox,oz;
     bool stopped;
@@ -34,6 +36,7 @@ typedef struct {
 bool frontier_open(Frontier *f,uint32_t seed,const char *directory);
 bool frontier_append(Frontier *f,Change change);
 bool frontier_window(Frontier *f,World *dst,int x,int y,int z);
+bool frontier_start(Frontier *f,World *dst,Player *p,int *ox,int *oz);
 bool frontier_load(Frontier *f,World *dst,int x,int z);
 bool frontier_edit(Frontier *f,const World *src,World *dst,int x,int z,
                    const Player *p,bool place,uint8_t mat);

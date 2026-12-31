@@ -93,7 +93,10 @@ static void replay(int survival)
     assert(frontier_window(&f,&a,-16,16,-32));
     assert(a.block[33][16][30]==mat && a.block[33][17][31]==mat);
     assert(flow_pending(&f));
-    if (s) assert(s->pack.qty[LOG]==7 && s->seq==4);
+    if (s) {
+        assert(s->pack.qty[LOG]==7 && s->seq==4);
+        assert(f.flow.level[33][16][30]==8 && f.flow.level[33][17][31]==1);
+    }
     else assert(f.count==5 && a.block[33][16][31]==LAVA);
 }
 
@@ -163,7 +166,7 @@ static void basin(void)
     assert(mesh_build(&a));
     flow_scan(&f,&a,0,0);
     World *src=&a,*dst=&b;
-    for (int tick=0;tick<24;tick++) {
+    for (int tick=0;tick<96 && flow_pending(&f);tick++) {
 #ifdef PREVIEW
         static uint16_t color[MAX_W*VIEW_H],depth[MAX_W*VIEW_H];
         water_tick(tick);
@@ -190,7 +193,7 @@ static void basin(void)
     }
     compare(src);
     assert(!flow_pending(&f));
-    assert(src->block[31][29][8]==ROCK && src->block[31][37][8]==WATER);
+    assert(src->block[31][29][8]==LAVA && src->block[31][30][8]==ROCK && src->block[31][37][8]==WATER);
     assert(!src->block[31][37][9] && src->block[31][40][8]==BRICK);
     printf("Closed basin settled in %u cell changes\n",f.count);
 }

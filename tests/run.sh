@@ -63,3 +63,7 @@ for x in range(-4, 5, 2):
     assert [state[x, y, 2][0] for y in range(9, 21)] == [20, 4, 20, 20, 4] + [0]*7
 print("Compacted mixed columns retain layer order and explicit air")
 PY
+gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c tests/water.c -lm -o out/test-water
+mkdir "$fixture/water"
+(cd "$fixture/water" && "$root/out/test-water")
+python3 -B tools/compact_mc2.py "$fixture/water/00000398.MC2" --out-dir "$fixture/export"
