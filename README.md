@@ -2,15 +2,23 @@
 
 [![build](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml/badge.svg)](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml)
 
-面向 ESP32-S3 N16R8 掌机的开源体素探索游戏。当前为 **P9.1.1 创造模式加载修复与有限水流**，延续 384 格世界高度。开机进入主菜单。上下选择 **SURVIVAL** 生存、**CREATIVE** 自由建造或 **SETTINGS** 画质设置，按 A 确认。两个模式各自存档。
+面向 ESP32-S3 N16R8 掌机的开源体素探索游戏。当前为 **P9.2 第一批 · 水源再生与有限岩浆**，延续 384 格世界高度。开机进入主菜单。上下选择 **SURVIVAL** 生存、**CREATIVE** 自由建造或 **SETTINGS** 画质设置，按 A 确认。两个模式各自存档。
 
-[ClassiCube 实施清单](docs/classicube-checklist.md) · [P5.5 取舍](docs/classicube-plan.md) · [生存开局、配方和存档](docs/survival.md) · [SD 材质包导入](docs/atlas.md) · [调研备忘](docs/esp-mc-research.md) · [构建与固件下载](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml) · [上板记录表](docs/bench.md)
+[开发与验收清单](docs/survival-checklist.md) · [ClassiCube 历史对照](docs/classicube-checklist.md) · [P5.5 取舍](docs/classicube-plan.md) · [生存开局、配方和存档](docs/survival.md) · [SD 材质包导入](docs/atlas.md) · [调研备忘](docs/esp-mc-research.md) · [构建与固件下载](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml) · [上板记录表](docs/bench.md)
+
+## P9.2 水源再生与有限岩浆
+
+![封闭池中的岩浆和水，主机渲染](docs/flow.gif)
+
+在平底 2×2 小池的两个对角放水，另两个角会变成水源。用方块填掉一角再拆掉，水源会补回来。岩浆不会再生，平地最多流 3 格，堵源后逐步退去。旧版已保存的岩浆缺少等级信息，按源头保留。
+
+[新清单](docs/survival-checklist.md)按领域分配参考对象。生存规则查 Mineclonia，世界更新同时查 Luanti，几何和渲染参考 ClassiCube，固件与存储由项目实现。
 
 ## P9.1.1 有限水流与出生点恢复
 
 ![水源在平地扩散七格，覆盖中心水源后流水退去](docs/water.gif)
 
-平地上单个水源沿四向路径最多流 7 格。对准水源下面的地面，按 R 放实心方块覆盖源头，周围失去供水的流水会退去。瀑布落地可以再流 7 格。旧版存档无法区分流水和水源，已有积水按水源保留，可用海绵清理。水面仍显示为整格。岩浆沿用旧规则。
+平地上单个水源沿四向路径最多流 7 格。对准水源下面的地面，按 R 放实心方块覆盖源头，周围失去供水的流水会退去。瀑布落地可以再流 7 格。P9.1 及更早的存档无法区分流水和水源，已有积水按水源保留，可用海绵清理。水面仍显示为整格。
 
 创造与生存模式都会在出生区向四周寻找干地，水域可从水面开始。出生区建筑过密导致网格超限时尝试邻近窗口，保留原有建筑。见[规则与限制](docs/world-simulation.md)。
 
@@ -22,9 +30,7 @@
 
 ## P9.0 水与岩浆
 
-![P9.0 历史演示，水和岩浆在池内扩散与凝固](docs/flow.gif)
-
-自由建造中按 **B + Select**，用左右选槽、上下选列表中的 WATER 或 LAVA，按 A 确认。对准池底按 R 放置。岩浆仍会填满可达的同层和下方空间。水与岩浆接触时生成石头。生存世界可找到天然浅水和深层岩浆。详见[算法、存档限制和测试](docs/world-simulation.md)。
+自由建造中按 **B + Select**，用左右选槽、上下选列表中的 WATER 或 LAVA，按 A 确认。对准池底按 R 放置。水与岩浆接触时生成石头。生存世界可找到天然浅水和深层岩浆。详见[算法、存档限制和测试](docs/world-simulation.md)。
 
 ## P8.2 开始游戏
 
@@ -62,7 +68,7 @@
 
 左图为默认 HIGH 4，右图为 FAST 2。两者光线传播距离和墙体遮挡一致。64 支火把的测试空间分别为 3,269 面和 2,265 面。AUTO 跨过阈值时可能看到亮度变化，固定 HIGH 可避免这种切换。若出现 MESH FULL，原画面保持不变，可改用 FAST。
 
-[P9.1.1 模拟器记录](docs/bench.md)的河谷三窗，方屏 80 MHz 为 37.64–44.26 FPS，横屏 80 MHz 为 30.62–35.10 FPS，横屏 40 MHz 为 30.60–32.16 FPS。P8.1 横屏树林为 27.89 FPS。尚未实测掌机。
+[P9.2 模拟器记录](docs/bench.md)的河谷三窗，方屏 80 MHz 为 37.64–44.26 FPS，横屏 80 MHz 为 30.62–35.10 FPS，横屏 40 MHz 为 30.60–32.16 FPS。P8.1 横屏树林为 27.89 FPS。尚未实测掌机。
 
 ## 建造与重力
 
@@ -228,4 +234,4 @@ montage out/scene-*.ppm -geometry +2+2 -tile 2x4 docs/scenes.png
 
 ## 开源与参考
 
-本仓库新增实现及程序化贴图采用 [MIT](LICENSE)。[ClassiCube](https://github.com/ClassiCube/ClassiCube) 和 [Mineclonia](https://content.luanti.org/packages/ryvnf/mineclonia/) 为技术调研参考。默认固件未引入它们的代码、商业游戏贴图或外部资源包。第三方工具和 ESP-IDF 各自遵循其原许可。
+本仓库新增实现及程序化贴图采用 [MIT](LICENSE)。[ClassiCube](https://github.com/ClassiCube/ClassiCube)、[Mineclonia](https://content.luanti.org/packages/ryvnf/mineclonia/) 和 [Luanti](https://github.com/luanti-org/luanti) 为技术调研参考。默认固件未引入它们的代码、商业游戏贴图或外部资源包。第三方工具和 ESP-IDF 各自遵循其原许可。

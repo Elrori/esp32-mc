@@ -1,4 +1,6 @@
-# ClassiCube 对照清单 · P9.1.1
+# ClassiCube 历史对照 · 截至 P9.1.1
+
+> **从 P9.2 起由[开发与验收清单](survival-checklist.md)安排实施。** 这里保留 Classic 客户端技术对照及旧编号。W05、W06、W07 的玩法验收分别转到 F08、F01–F07 与 P9.3。旧表中的完成标记只对应历史版本。
 
 [参考源码 25a9f75](https://github.com/ClassiCube/ClassiCube/tree/25a9f75c0edaa71efaf987be6d7ea6a4755fa422/src) · [本轮实现](../main) · [P5.5 取舍与基线](classicube-plan.md) · [逐窗数据](esp-emu.csv)
 
@@ -102,7 +104,7 @@
 
 [创造模式加载](../tests/creative-emu.sh)加入旧水淹没出生行的虚拟 SD 卡用例。[主机测试](../tests/water.c)覆盖网格超限的备用出生窗口、单源七格、断源、跨窗口重载和瀑布。后续规则对照分别标明上游行为、项目选择和未实现部分。
 
-## 后续顺序
+## 历史排期（已由新清单替代）
 
 [新增主机测试](../tests/next.c)覆盖 P6.1、P6.2、P7、P7.1 和 P7.2 的上述子项。[P8 测试](../tests/p8.c)覆盖画质与沙柱。[P8.1 测试](../tests/strike.c)覆盖短按、切换目标、采掘计时、十段裂纹和落沙遮挡。[P8.2 测试](../tests/title.c)覆盖菜单绘制、手臂投影和天光。[实测记录与限制](bench.md)区分主机图像、模拟器计时与真机验收。
 

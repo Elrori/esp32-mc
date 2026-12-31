@@ -14,7 +14,7 @@ enum { FLOW_WATER=1, FLOW_LAVA=2, FLOW_DRAIN=4, FLOW_BATCH=24, FLOW_RESERVE=2048
 typedef struct {
     // One bit per target, no heap allocations or duplicate queue entries.
     uint32_t bits[3][SX*SZ],dry[SX*SZ];
-    // Zero is a spring. Levels 1..7 are horizontal flow, 8 is falling.
+    // Zero is a spring. Water runs 1..7, lava 1..3, both fall at 8.
     uint8_t level[SZ][SX][SY];
     unsigned count[3],cursor[3];
     int ox,oz;

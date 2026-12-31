@@ -57,9 +57,18 @@ static unsigned bucket(int x,int y,int z)
 }
 
 // Journal-only water codes. Never use these as block or texture indices.
-enum { FLOW_BASE=31, FALLING=8, NO_WATER=9 };
-static int water_level(int m) { return m>FLOW_BASE && m<=FLOW_BASE+FALLING ? m-FLOW_BASE : 0; }
-static int material(int m) { return water_level(m)?WATER:m; }
+enum { WATER_BASE=31, LAVA_BASE=39, FALLING=8, NO_FLOW=9 };
+static int flow_level(int m)
+{
+    if (m>WATER_BASE && m<=WATER_BASE+FALLING) return m-WATER_BASE;
+    if ((m>LAVA_BASE && m<=LAVA_BASE+3) || m==LAVA_BASE+FALLING) return m-LAVA_BASE;
+    return 0;
+}
+static int material(int m)
+{
+    if (!flow_level(m)) return m;
+    return m>LAVA_BASE?LAVA:WATER;
+}
 
 static bool valid(Change c)
 {
@@ -740,22 +749,30 @@ static bool in_window(int x,int y,int z)
 
 // Sources never decay. A falling column starts a new horizontal run only
 // where it lands. A fluid cell cannot use its own previous level as supply.
-static int supply(const Flow *q,const World *w,int x,int y,int z)
+static int supply(const Flow *q,const World *w,int x,int y,int z,int fluid)
 {
-    if (q->dry[z*SX+x]&(1u<<y)) return NO_WATER;
-    if (y+1<SY && w->block[z][x][y+1]==WATER) return FALLING;
-    int best=NO_WATER;
+    if (fluid==WATER && (q->dry[z*SX+x]&(1u<<y))) return NO_FLOW;
+    int best=NO_FLOW,sources=0,range=fluid==WATER?7:3;
     for (int k=0;k<4;k++) {
         int a=x+sides[k][0],b=z+sides[k][2];
-        if (!in_window(a,y,b) || w->block[b][a][y]!=WATER) continue;
+        if (!in_window(a,y,b) || w->block[b][a][y]!=fluid) continue;
         int level=q->level[b][a][y];
-        if (level) {
+        if (!level) sources++;
+        else {
             int below=y?w->block[b][a][y-1]:AIR;
-            if (!below || below==LAVA || (level==FALLING && below==WATER)) continue;
+            if (!below || (liquid(below) && (below!=fluid || level==FALLING))) continue;
             if (level==FALLING) level=0;
         }
-        if (level<7 && level+1<best) best=level+1;
+        if (level<range && level+1<best) best=level+1;
     }
+    // Only horizontal springs count. Don't promote a suspended waterfall,
+    // a torch, a lower slab, or a cell with an unknown floor.
+    if (fluid==WATER && sources>=2 && y>0) {
+        int below=w->block[z][x][y-1];
+        if (below==WATER ? !q->level[z][x][y-1] :
+            below!=AIR && below!=LAVA && below!=TORCH && below!=SLAB) return 0;
+    }
+    if (y+1<SY && w->block[z][x][y+1]==fluid) return FALLING;
     return best;
 }
 
@@ -765,38 +782,36 @@ static void schedule(Flow *q,int t,int x,int y,int z)
     if (!(*word&bit)) { *word|=bit; q->count[t]++; }
 }
 
-static void refresh_water(Flow *q,const World *w,int x,int y,int z)
+static void refresh(Flow *q,const World *w,int x,int y,int z)
 {
     if (!in_window(x,y,z)) return;
     int old=w->block[z][x][y];
     if (old && !liquid(old)) return;
-    if (old==WATER && !q->level[z][x][y]) return;
-    int next=supply(q,w,x,y,z);
-    if (next!=(old==WATER?q->level[z][x][y]:NO_WATER)) schedule(q,0,x,y,z);
+    for (int t=0;t<2;t++) {
+        int fluid=t?LAVA:WATER;
+        int current=old==fluid?q->level[z][x][y]:NO_FLOW;
+        if (!current || (q->bits[t][z*SX+x]&(1u<<y))) continue;
+        if (supply(q,w,x,y,z,fluid)!=current) schedule(q,t,x,y,z);
+    }
 }
 
 static void wake(Flow *q,const World *w,int x,int y,int z)
 {
-    int m=w->block[z][x][y];
-    refresh_water(q,w,x,y,z);
-    for (int k=0;k<5;k++) {
-        int dx=sides[k][0],dy=sides[k][1],dz=sides[k][2];
-        int a=x+dx,b=y+dy,c=z+dz;
-        refresh_water(q,w,a,b,c);
-        if (m==LAVA && in_window(a,b,c) &&
-            (!w->block[c][a][b] || w->block[c][a][b]==WATER)) schedule(q,1,a,b,c);
-        if ((!m || m==WATER) && in_window(x-dx,y-dy,z-dz) &&
-            w->block[z-dz][x-dx][y-dy]==LAVA) schedule(q,1,x,y,z);
+    refresh(q,w,x,y,z);
+    for (int k=0;k<5;k++)
+        refresh(q,w,x+sides[k][0],y+sides[k][1],z+sides[k][2]);
+    // A new floor may enable renewal above it or redirect a waterfall.
+    if (y+1<SY) {
+        refresh(q,w,x,y+1,z);
+        if (liquid(w->block[z][x][y+1]))
+            for (int k=0;k<4;k++) refresh(q,w,x+sides[k][0],y+1,z+sides[k][2]);
     }
-    // Changing the floor can enable or cut off a waterfall's lateral run.
-    if (y+1<SY && w->block[z][x][y+1]==WATER)
-        for (int k=0;k<4;k++) refresh_water(q,w,x+sides[k][0],y+1,z+sides[k][2]);
 }
 
 static void wake_column(Frontier *f,const World *w,int x,int z)
 {
     for (int y=0;y<SY;y++)
-        if (w->block[z][x][y]!=WATER) f->flow.level[z][x][y]=0;
+        if (!liquid(w->block[z][x][y])) f->flow.level[z][x][y]=0;
     for (int y=0;y<SY;y++) wake(&f->flow,w,x,y,z);
 }
 
@@ -840,7 +855,7 @@ void flow_scan(Frontier *f,const World *w,int ox,int oz)
     for (unsigned i=0;i<f->count;i++) {
         Change c=f->log[i];
         int x=c.x-ox,y=c.y-f->base_y,z=c.z-oz;
-        if (in_window(x,y,z)) q->level[z][x][y]=water_level(c.mat);
+        if (in_window(x,y,z)) q->level[z][x][y]=flow_level(c.mat);
     }
     for (int z=0;z<SZ;z++) for (int x=0;x<SX;x++) for (int y=0;y<SY;y++)
         if (w->block[z][x][y]==SPONGE) sponge_zone(q,x,y,z);
@@ -862,15 +877,6 @@ unsigned flow_pending(const Frontier *f)
     if (q->stopped || f->failed) return 0;
     if (q->count[2]) return FLOW_DRAIN;
     return (q->count[0]?FLOW_WATER:0)|(q->count[1]?FLOW_LAVA:0);
-}
-
-static bool supplied(const World *w,int x,int y,int z,int m)
-{
-    for (int k=0;k<5;k++) {
-        int a=x-sides[k][0],b=y-sides[k][1],c=z-sides[k][2];
-        if (in_window(a,b,c) && w->block[c][a][b]==m) return true;
-    }
-    return false;
 }
 
 // Returns number of writes, 0 for stale/blocked work, -1 for a suspended
@@ -918,18 +924,23 @@ int flow_step(Frontier *f,Survival *s,const World *src,World *dst,
                 int mat=AIR;
                 if (t==2) {
                     if (old!=WATER || !(q->dry[i]&bit)) continue;
-                } else if (!t) {
-                    if (old && !liquid(old)) continue;
-                    if (old==WATER && !q->level[z][x][y]) continue;
-                    // Snapshot levels stay fixed for the entire tick.
-                    int next=supply(q,src,x,y,z);
-                    if (next==(old==WATER?q->level[z][x][y]:NO_WATER)) continue;
-                    if (old==LAVA) { mat=ROCK; stone=true; }
-                    else if (next!=NO_WATER) mat=FLOW_BASE+next;
                 } else {
-                    if ((old && (!liquid(old) || old==fluid)) || !supplied(dst,x,y,z,fluid)) continue;
-                    mat=old?ROCK:fluid;
-                    if (old) stone=true;
+                    if (old && !liquid(old)) continue;
+                    int current=old==fluid?q->level[z][x][y]:NO_FLOW;
+                    if (!current) continue;
+                    // Snapshot levels stay fixed for the entire tick. A
+                    // level-only change must not be written twice in a batch.
+                    if (!t && old==LAVA) {
+                        int k=0;
+                        while (k<n && (edits[k].x!=x+q->ox || edits[k].z!=z+q->oz ||
+                               edits[k].y!=y+f->base_y)) k++;
+                        if (k<n) continue;
+                    }
+                    int next=supply(q,src,x,y,z,fluid);
+                    if (next==current) continue;
+                    if (old && old!=fluid) { mat=ROCK; stone=true; }
+                    else if (!next) mat=fluid;
+                    else if (next!=NO_FLOW) mat=(t?LAVA_BASE:WATER_BASE)+next;
                 }
                 dst->block[z][x][y]=material(mat);
                 if (!n) { first[0]=x; first[1]=y; first[2]=z; }
@@ -964,7 +975,7 @@ int flow_step(Frontier *f,Survival *s,const World *src,World *dst,
     for (int i=0;i<n;i++) {
         Change c=edits[i];
         index_change(f,c);
-        q->level[c.z-q->oz][c.x-q->ox][c.y-f->base_y]=water_level(c.mat);
+        q->level[c.z-q->oz][c.x-q->ox][c.y-f->base_y]=flow_level(c.mat);
     }
     for (int i=0;i<n;i++) {
         Change c=edits[i];

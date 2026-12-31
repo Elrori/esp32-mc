@@ -67,3 +67,15 @@ gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c tes
 mkdir "$fixture/water"
 (cd "$fixture/water" && "$root/out/test-water")
 python3 -B tools/compact_mc2.py "$fixture/water/00000398.MC2" --out-dir "$fixture/export"
+gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c tests/springs.c -lm -o out/test-springs
+mkdir "$fixture/springs"
+(cd "$fixture/springs" && "$root/out/test-springs")
+python3 -B tools/compact_mc2.py "$fixture/flow/0000038e.MC2" --out-dir "$fixture/export"
+python3 -B - "$fixture/export/0000038e.MC2" <<'PY'
+from pathlib import Path
+import sys
+from tools.compact_mc2 import decode
+state = decode(Path(sys.argv[1]).read_bytes(), 910)
+assert state[0,47,1][0] == 17 and state[0,46,1][0] == 47 and state[1,47,1][0] == 40
+print("Compacted MC2 distinguishes lava source, horizontal and falling flow")
+PY
