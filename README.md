@@ -2,13 +2,21 @@
 
 [![build](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml/badge.svg)](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml)
 
-面向 ESP32-S3 N16R8 掌机的开源体素探索游戏。当前为 **P8 可调画质、分批剔除与沙柱重力**，延续 384 格世界高度。开机自动飞越河谷。按住 **A 再按 Start** 进入生存，按住 **B 再按 Start** 进入自由建造。两个模式各自存档。
+面向 ESP32-S3 N16R8 掌机的开源体素探索游戏。当前为 **P8.1 挥手采掘与落沙动画**，延续 384 格世界高度。开机自动飞越河谷。按住 **A 再按 Start** 进入生存，按住 **B 再按 Start** 进入自由建造。两个模式各自存档。
 
 [ClassiCube 实施清单](docs/classicube-checklist.md) · [P5.5 取舍](docs/classicube-plan.md) · [生存开局、配方和存档](docs/survival.md) · [SD 材质包导入](docs/atlas.md) · [调研备忘](docs/esp-mc-research.md) · [构建与固件下载](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml) · [上板记录表](docs/bench.md)
 
 ## SD 材质包
 
 [下载离线转换网页](https://github.com/Elrori/esp32-mc/raw/refs/heads/main/tools/atlas.html) 到电脑，打开后选择 16 列 terrain.png，预览并导出 **TERRAIN.MCP**。把文件放在 FAT32 卡根目录，插卡开机即可。也可用 [Python 转换器](tools/atlas.py) 直接处理 ZIP。无需重刷，缺少或损坏的材质包会回退。详见[格式与操作](docs/atlas.md)。
+
+## P8.1 敲击与破坏
+
+点按 **L** 挥动一次，持续按住才会拆除。松开、移开准星或换目标会清空进度。步行演示和自由建造需 0.30 秒，生存按材质和工具计时。按住可连挖，间隔 0.12 秒。**R** 仍按次放置，自由建造 **B + L** 取样后松开 L 再挖。
+
+![左边空手拆木支撑，右边用镐采石](docs/strike.gif)
+
+左侧方屏显示敲木与落沙，右侧横屏显示用镐采石。使用游戏渲染器固定视角录制，省略部分 HUD。[生成预览](tests/preview-strike.sh)需要 GCC 和 FFmpeg。模拟器挖沙提交前，方屏和横屏分别绘制了 33 和 25 帧采掘反馈，详见[测试记录](docs/bench.md)。
 
 ## P8 画质设置
 
@@ -26,15 +34,15 @@
 
 左图为默认 HIGH 4，右图为 FAST 2。两者光线传播距离和墙体遮挡一致。64 支火把的测试空间分别为 3,269 面和 2,265 面。AUTO 跨过阈值时可能看到亮度变化，固定 HIGH 可避免这种切换。若出现 MESH FULL，原画面保持不变，可改用 FAST。
 
-[P8 模拟器记录](docs/bench.md)的河谷三窗，方屏 80 MHz 为 38.20–44.60 FPS，横屏 80 MHz 为 31.15–35.55 FPS，横屏 40 MHz 为 31.12–32.16 FPS。横屏树林为 27.87 FPS。尚未实测掌机。
+[P8.1 模拟器记录](docs/bench.md)的河谷三窗，方屏 80 MHz 为 38.21–44.59 FPS，横屏 80 MHz 为 31.11–35.55 FPS，横屏 40 MHz 为 31.09–32.16 FPS。横屏树林为 27.89 FPS。尚未实测掌机。
 
 ## 建造与沙子重力
 
-沙子放在空中会直接落到下方第一个非空气方块上。挖掉支撑时，上方连续沙柱一次结算，可跨 16 格分区。落点或柱顶无法在当前窗口内确定时拒绝该次操作，不扣物品。当前没有下落动画、穿水、砾石或跨窗口持续模拟。
+沙子放在空中会直接落到下方第一个非空气方块上。挖掉支撑时，上方连续沙柱一次结算，可跨 16 格分区。落点或柱顶无法在当前窗口内确定时拒绝该次操作，不扣物品。下落动画一次处理一列，落地前暂停拆放。尚未支持穿水、砾石或跨窗口持续模拟。
 
 自由建造按 **B + Select**，上下选 ICE，左右选快捷栏槽位，按 A 确认。冰面上松开方向键后会比雪面滑得更远。可用[离线工具](docs/height.md)检查并导出压缩的 MC2 副本，回收同一格的重复编辑。
 
-[P7.2 模拟器记录](docs/bench.md)的河谷三窗，方屏 80 MHz 为 37.73–43.94 FPS，横屏 80 MHz 为 30.70–34.99 FPS，横屏 40 MHz 为 30.68–32.16 FPS。横屏树林为 27.87 FPS。尚未实测掌机。
+[P7.2 模拟器记录](docs/bench.md)的河谷三窗，方屏 80 MHz 为 37.73–43.94 FPS，横屏 80 MHz 为 30.70–34.99 FPS，横屏 40 MHz 为 30.68–32.16 FPS。横屏树林为 27.89 FPS。尚未实测掌机。
 
 ## P7.1 操作预览
 
@@ -64,7 +72,7 @@
 
 ## 选择固件
 
-在 Actions 的成功构建里下载对应的 Artifact 并解压。不需要联网或外部资源包。无 SD 卡时探索模式仅在本次开机期间保留修改。跳过以 ci-only-sd-test-do-not-flash 开头的自动化测试包。三个版本均为独立 ESP-IDF 工程生成的固件。
+可直接解压本地生成的 esp-mc-firmware.zip，或从已有的 Actions 构建下载对应的 Artifact。不需要联网或外部资源包。无 SD 卡时探索模式仅在本次开机期间保留修改。跳过以 ci-only-sd-test-do-not-flash 开头的自动化测试包。三个版本均为独立 ESP-IDF 工程生成的固件。
 
 | Artifact | 合并镜像 | 默认 LCD | 内部视口 |
 |---|---|---|---|
@@ -107,10 +115,10 @@
 | Select | 自由建造切换悬浮与步行。演示中切换飞行与步行 |
 | 上 / 下 | 前进 / 后退 |
 | 左 / 右 | 左转 / 右转 |
-| L / R | 演示飞行抬头 / 低头，步行和探索悬浮拆除 / 放置 |
+| L / R | 演示飞行抬头 / 低头，步行和探索悬浮长按拆除 / 点按放置 |
 | A / B | 飞行或悬浮上升 / 下降，步行跳跃 / 组合键 |
 
-自动飞行时方向键、肩键或 A/B 可接管相机，自由飞行可穿过地形。按 Select 在中央附近寻找安全落脚点。步行时按住 B 加上下调整俯仰，加左右平移，自由建造替换或取样后将布局保存到 SD 根目录的 BUILD.BAR。准星中心绿色表示射线命中，细框标出实际命中的一面，放置还要求目标为空且不会与玩家相交。自由建造每次按 L 或 R 操作一次。生存中长按 L 连续采掘，命中面逐段出现裂纹，准星下方显示进度。Menu 切到屏幕测试时暂停步行。
+自动飞行时方向键、肩键或 A/B 可接管相机，自由飞行可穿过地形。按 Select 在中央附近寻找安全落脚点。步行时按住 B 加上下调整俯仰，加左右平移，自由建造替换或取样后将布局保存到 SD 根目录的 BUILD.BAR。准星中心绿色表示射线命中，细框标出实际命中的一面，放置还要求目标为空且不会与玩家相交。长按 L 连续采掘，点按 R 放置，命中面逐段出现裂纹，准星下方显示进度。Menu 切到屏幕测试时暂停步行。
 
 **四个演示场景仅保留临时编辑**，切换地形会重置。自由建造资源无限。在河谷演示中按 Select 步行进入水域，移动会减速，按住 A 上浮，松开后下沉。水面仍不透明。种子世界暂未加入水域生成。
 
@@ -142,7 +150,9 @@ bash tools/emu.sh build-landscape40/esp-mc-landscape40.bin
 
 ## 构建
 
-使用 ESP-IDF v5.4.2，在已导出 IDF 环境的终端进入项目根目录。三个构建目录各有独立的 sdkconfig。已有 build-landscape/sdkconfig 的用户应在 menuconfig 中核对 MC_LCD_MHZ，旧配置会保留原时钟。
+使用 ESP-IDF v5.4.2，在已导出 IDF 环境的终端进入项目根目录。执行 `python3 tools/local_release.py` 会在本地编译三款固件，核对方向、频率、内存、测试开关及合并镜像内各段内容，输出带 SHA256SUMS 的 `out/esp-mc-firmware.zip`，无需 GitHub Actions。仅打包已构建的文件可加 `--no-build`，此时不会检查源码是否更新。
+
+也可以单独构建所需型号。三个构建目录各有独立的 sdkconfig。已有 build-landscape/sdkconfig 的用户应在 menuconfig 中核对 MC_LCD_MHZ，旧配置会保留原时钟。
 
 ```sh
 bash tools/build.sh square

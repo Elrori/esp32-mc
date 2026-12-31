@@ -95,10 +95,65 @@ static void sequence(int width,int mat)
     assert(edit(w,&a,&p,false,AIR) && !a.slide.count);
 }
 
+static void costs(void)
+{
+    Pack p={0};
+    Hit h={.material=ROCK};
+    Mining m={0};
+    assert(!mine_tick(&m,&p,&h,40));
+    assert(!mine_tick(&m,&p,NULL,40) && !m.required);
+    assert(mine_tick(&m,&p,&h,280));
+    assert(pack_edit(&p,h.material,false)==TOOL && !p.qty[ROCK]);
+    p.qty[STONE_PICK]=2;
+    for (int n=0;n<20;n++) {
+        assert(!mine_tick(&m,&p,&h,40));
+        assert(p.qty[STONE_PICK]==2 && p.qty[ROCK]==0);
+    }
+    assert(mine_tick(&m,&p,&h,50));
+    assert(!pack_edit(&p,h.material,false));
+    assert(p.qty[STONE_PICK]==1 && p.qty[ROCK]==1);
+    assert(!mine_tick(&m,&p,&h,50));
+}
+
+// Check that the landing cell does not render a second sand block in flight.
+static void falling_depth(void)
+{
+    memset(&a,0,sizeof(a));
+    a.block[20][16][7]=ROCK;
+    a.block[20][16][14]=LOG;
+    a.block[20][16][15]=a.block[20][16][16]=SAND;
+    assert(mesh_build(&a));
+    Player p={.pos={16.5f,13,16.5f}};
+    assert(edit(&a,&b,&p,false,AIR));
+    assert(b.slide.count==2 && b.slide.drop==7);
+    unsigned center=60*160+80;
+    for (int step=0;step<=2;step++) {
+        b.slide.age=step*.375f;
+        float offset=sand_offset(b.slide);
+        Camera c={16.5f,8.5f+offset,16.5f,0,0};
+        render(&b,c,160,color+1,depth);
+        assert(depth[center]>3420 && depth[center]<3435);
+        c.y=8.5f;
+        render(&b,c,160,color+1,depth);
+        if (step<2) assert(!depth[center]);
+        else assert(depth[center]>3420 && depth[center]<3435);
+    }
+    // A distant edit must restore the previous column to the static mesh.
+    memcpy(a.block,b.block,sizeof(a.block));
+    a.block[54][54][10]=LOG;
+    assert(mesh_update(&a,&b,(int[]){54,10,54}) && !a.slide.count);
+    memcpy(b.block,a.block,sizeof(b.block));
+    assert(mesh_build(&b) && b.count==a.count);
+    assert(!memcmp(a.faces,b.faces,a.count*sizeof(Quad)));
+    assert(!memcmp(a.shade,b.shade,a.count));
+}
+
 int main(void)
 {
     textures_init();
     actions();
+    costs();
+    falling_depth();
     sequence(120,LOG);
     sequence(160,ROCK);
     puts("Tap, target change, latch, 10 crack stages, hand, pick and sand OK");
