@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 enum { SX=64, SY=32, SZ=64, SECTION=16, MAX_QUADS=32768, VIEW_H=120, MAX_W=160 };
-enum Material { AIR, GRASS, EARTH, ROCK, SAND, LOG, PINE, GOLD, WATER, BRICK, SNOW, COPPER, FURNACE, SLAB, DOUBLE_SLAB, TORCH, ICE, LAVA, GRAVEL=20, SPONGE, MAT_COUNT };
+enum Material { AIR, GRASS, EARTH, ROCK, SAND, LOG, PINE, GOLD, WATER, BRICK, SNOW, COPPER, FURNACE, SLAB, DOUBLE_SLAB, TORCH, ICE, LAVA, GRAVEL=20, SPONGE, COBBLE, OBSIDIAN, MAT_COUNT };
 // Bottom-aligned solids. Mesh-only flags are never stored in the world.
 enum { UPPER_STRIP=128, SUBMERGED_SHADE=128 };
 // Shape dimensions in sixteenths. A zero height entry denotes a full cell.
@@ -18,7 +18,7 @@ static inline Shape shape_of(int m)
 static inline float block_height(int m) { return shape_of(m).height/16.f; }
 static inline bool foliage(int m) { return m==PINE || m==GOLD; }
 // IDs 18 and 19 are reserved for legacy inventory-only kiln and torch.
-static inline bool valid_block(unsigned m) { return m<=LAVA || m==GRAVEL || m==SPONGE; }
+static inline bool valid_block(unsigned m) { return m<=LAVA || m==GRAVEL || m==SPONGE || m==COBBLE || m==OBSIDIAN; }
 static inline bool gravity_block(int m) { return m==SAND || m==GRAVEL; }
 static inline bool liquid(int m) { return m==WATER || m==LAVA; }
 static inline bool open_light(int m) { return !m || m==TORCH || liquid(m) || foliage(m); }

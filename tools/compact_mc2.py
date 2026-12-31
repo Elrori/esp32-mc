@@ -27,7 +27,7 @@ def decode(data, seed):
         count = gap = 0
         if packed >> 21 == 0x4D2:
             block = packed >> 17 & 15
-        elif packed >> 24 == 0xA5 and (packed >> 17 & 127) in (16, 17, 20, 21, *range(32, 43), 47):
+        elif packed >> 24 == 0xA5 and (packed >> 17 & 127) in (16, 17, 20, 21, 22, 23, *range(32, 43), 47):
             block = packed >> 17 & 127
         elif packed >> 27 in (0x1C, 0x1D) and (packed >> 17 & 31):
             count, gap = packed >> 17 & 31, packed >> 22 & 31

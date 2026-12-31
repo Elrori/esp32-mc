@@ -757,6 +757,8 @@ static void draw(void *arg)
                     }
                 }
                 building=survival?hotbar[slot]:bar.blocks[bar.slot];
+                if (survival && modifier && building==ROCK) building=COBBLE;
+                if (survival && modifier && building==LOG) building=OBSIDIAN;
                 if (survival && modifier && building==SAND) building=GRAVEL;
                 if (survival && modifier && building==TORCH_ITEM) building=SPONGE;
                 if (building==TORCH_ITEM) building=TORCH;
@@ -860,7 +862,7 @@ static void draw(void *arg)
                 float swing=now-swing_start<240000?sinf((now-swing_start)*.00001308997f):0;
                 if (mining.required) swing=fabsf(sinf(mining.elapsed*.01309f));
                 unsigned held_id=building==KILN?FURNACE:building;
-                unsigned shown_id=(building==GRAVEL || building==SPONGE)?building:hotbar[slot];
+                unsigned shown_id=(building==GRAVEL || building==SPONGE || building==COBBLE || building==OBSIDIAN)?building:hotbar[slot];
                 bool empty=survival && (!pack.qty[shown_id] || (building==KILN && state.kiln.mat));
                 if (empty || mining.required) {
                     int tool=survival?mine_tool(&pack,mining.material):0;

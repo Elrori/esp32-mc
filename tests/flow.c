@@ -57,13 +57,14 @@ static void contact(void)
     assert(player_wet(&a,&p) && player_hot(&a,&p));
     assert(!flow_step(&f,NULL,&a,&b,&p,FLOW_WATER));
     assert(flow_step(&f,NULL,&a,&b,&faraway,FLOW_WATER)==1);
-    assert(b.block[10][16][4]==ROCK && b.block[10][15][4]==WATER);
+    assert(b.block[10][16][4]==OBSIDIAN && b.block[10][15][4]==WATER);
     assert(!flow_step(&f,NULL,&b,&a,&faraway,3) && !flow_pending(&f));
     a.block[10][16][4]=LAVA;
     assert(mesh_build(&a));
     flow_scan(&f,&a,0,0);
-    assert(flow_step(&f,NULL,&a,&b,&faraway,FLOW_LAVA)==1);
-    assert(b.block[10][16][4]==LAVA && b.block[10][15][4]==ROCK);
+    assert(!flow_step(&f,NULL,&a,&b,&faraway,FLOW_LAVA));
+    assert(flow_step(&f,NULL,&a,&b,&faraway,3)==1);
+    assert(b.block[10][16][4]==OBSIDIAN && b.block[10][15][4]==WATER);
     compare(&b);
 }
 
@@ -147,7 +148,7 @@ static void shaft(void)
     assert(mesh_build(&a) && a.sky[15][16][9] && a.local[15][15][15]);
     flow_scan(&f,&a,0,0);
     assert(flow_step(&f,NULL,&a,&b,&faraway,FLOW_WATER)==4);
-    assert(b.block[15][15][16]==ROCK && !b.sky[15][16][9] && !b.local[15][15][15]);
+    assert(b.block[15][15][16]==OBSIDIAN && !b.sky[15][16][9] && !b.local[15][15][15]);
     compare(&b);
 }
 
@@ -193,7 +194,7 @@ static void basin(void)
     }
     compare(src);
     assert(!flow_pending(&f));
-    assert(src->block[31][29][8]==LAVA && src->block[31][30][8]==ROCK && src->block[31][37][8]==WATER);
+    assert(src->block[31][29][8]==COBBLE && src->block[31][30][8]==WATER && src->block[31][37][8]==WATER);
     assert(!src->block[31][37][9] && src->block[31][40][8]==BRICK);
     printf("Closed basin settled in %u cell changes\n",f.count);
 }

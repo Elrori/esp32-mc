@@ -2,9 +2,15 @@
 
 [![build](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml/badge.svg)](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml)
 
-面向 ESP32-S3 N16R8 掌机的开源体素探索游戏。当前为 **P9.2 第一批 · 水源再生与有限岩浆**，延续 384 格世界高度。开机进入主菜单。上下选择 **SURVIVAL** 生存、**CREATIVE** 自由建造或 **SETTINGS** 画质设置，按 A 确认。两个模式各自存档。
+面向 ESP32-S3 N16R8 掌机的开源体素探索游戏。当前为 **P9.2.1 · 三种流体凝固结果**，延续 384 格世界高度。开机进入主菜单。上下选择 **SURVIVAL** 生存、**CREATIVE** 自由建造或 **SETTINGS** 画质设置，按 A 确认。两个模式各自存档。
 
 [开发与验收清单](docs/survival-checklist.md) · [ClassiCube 历史对照](docs/classicube-checklist.md) · [P5.5 取舍](docs/classicube-plan.md) · [生存开局、配方和存档](docs/survival.md) · [SD 材质包导入](docs/atlas.md) · [调研备忘](docs/esp-mc-research.md) · [构建与固件下载](https://github.com/Elrori/esp32-mc/actions/workflows/build.yml) · [上板记录表](docs/bench.md)
+
+## P9.2.1 水与岩浆接触
+
+![依次展示黑曜石、圆石和石头，主机渲染](docs/cooling.gif)
+
+水接触岩浆的侧面或顶面时，岩浆源变成黑曜石，流动岩浆变成圆石。岩浆从上方接触水时，下方的水变成石头。在创造模式按 **B + Select** 可以直接选择 COBBLE 和 OBSIDIAN。生存采掘条件见[工具与放置](docs/survival.md)。
 
 ## P9.2 水源再生与有限岩浆
 
@@ -30,7 +36,7 @@
 
 ## P9.0 水与岩浆
 
-自由建造中按 **B + Select**，用左右选槽、上下选列表中的 WATER 或 LAVA，按 A 确认。对准池底按 R 放置。水与岩浆接触时生成石头。生存世界可找到天然浅水和深层岩浆。详见[算法、存档限制和测试](docs/world-simulation.md)。
+自由建造中按 **B + Select**，用左右选槽、上下选列表中的 WATER 或 LAVA，按 A 确认。对准池底按 R 放置。生存世界可找到天然浅水和深层岩浆。详见[算法、存档限制和测试](docs/world-simulation.md)。
 
 ## P8.2 开始游戏
 
@@ -68,7 +74,7 @@
 
 左图为默认 HIGH 4，右图为 FAST 2。两者光线传播距离和墙体遮挡一致。64 支火把的测试空间分别为 3,269 面和 2,265 面。AUTO 跨过阈值时可能看到亮度变化，固定 HIGH 可避免这种切换。若出现 MESH FULL，原画面保持不变，可改用 FAST。
 
-[P9.2 模拟器记录](docs/bench.md)的河谷三窗，方屏 80 MHz 为 37.64–44.26 FPS，横屏 80 MHz 为 30.62–35.10 FPS，横屏 40 MHz 为 30.60–32.16 FPS。P8.1 横屏树林为 27.89 FPS。尚未实测掌机。
+[P9.2.1 模拟器记录](docs/bench.md)的河谷三窗，方屏 80 MHz 为 37.80–44.40 FPS，横屏 80 MHz 为 30.72–35.40 FPS，横屏 40 MHz 为 30.71–32.16 FPS。P8.1 横屏树林为 27.89 FPS。尚未实测掌机。
 
 ## 建造与重力
 
@@ -142,6 +148,7 @@
 | 标题 L + R / 演示 B + Select | 进入诊断演示 / 返回标题 |
 | 生存中 Select | 背包。左右切换 BAG、MAKE、FIRE，上下选条目，A 确认，B 或 Select 关闭 |
 | 砖块选中时 B + R | 放置下半砖 |
+| 生存模式选石头或木头时 B + R | 分别放置圆石或黑曜石 |
 | 生存模式选沙子或火把时 B + R | 分别放置砾石或海绵。MAKE 页用 3 浆果和 1 砾石制作海绵 |
 | B + A | 步行或探索时循环切换七格快捷栏 |
 | 自由建造 B + Select | 左右选槽，上下选建材，A 替换，B 或 Select 取消 |

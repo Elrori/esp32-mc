@@ -79,3 +79,7 @@ state = decode(Path(sys.argv[1]).read_bytes(), 910)
 assert state[0,47,1][0] == 17 and state[0,46,1][0] == 47 and state[1,47,1][0] == 40
 print("Compacted MC2 distinguishes lava source, horizontal and falling flow")
 PY
+gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c tests/cooling.c -lm -o out/test-cooling
+mkdir "$fixture/cooling"
+(cd "$fixture/cooling" && "$root/out/test-cooling")
+python3 -B tools/compact_mc2.py "$fixture/cooling/000003ac.MC2" --out-dir "$fixture/export"

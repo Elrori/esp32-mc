@@ -494,7 +494,7 @@ int frontier_vertical(int base,float feet)
 
 // A survival transaction always includes the post-action pack. No MC2 side write.
 enum { SV_SIZE=64, SV_END=60, SV_LIMIT=65536 };
-_Static_assert(TORCH_ITEM==19 && GRAVEL==20 && SPONGE==21 && ITEM_COUNT==22,"SV4 v3 inventory layout");
+_Static_assert(TORCH_ITEM==19 && GRAVEL==20 && SPONGE==21 && COBBLE==22 && OBSIDIAN==23 && ITEM_COUNT==24,"SV4 v6 inventory layout");
 
 bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory)
 {
@@ -515,14 +515,18 @@ bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory)
     while (fread(b,1,sizeof(b),fp)==sizeof(b)) {
         Pack p={.food=b[43],.effort=b[44],.product=b[45],.ticks=b[46]};
         memcpy(p.qty,b+24,19);
+        if (b[3]==6) {
+            p.qty[COBBLE]=b[24]; p.qty[OBSIDIAN]=b[25];
+            p.qty[AIR]=p.qty[GRASS]=0;
+        }
         if (b[3]>=3) p.qty[TORCH_ITEM]=b[53];
-        if (b[3]==5) {
+        if (b[3]>=5) {
             p.qty[GRAVEL]=b[50]; p.qty[SPONGE]=b[55];
             if (b[23]>63 || (b[23] && !(b[23]&1)) || (!b[23] && get(b+56))) { ok=false; break; }
         }
-        if (memcmp(b,"SV4",3) || (b[3]<1 || b[3]>5) || get(b+4)!=seed || get(b+8)!=s->seq ||
+        if (memcmp(b,"SV4",3) || (b[3]<1 || b[3]>6) || get(b+4)!=seed || get(b+8)!=s->seq ||
             s->seq>=SV_LIMIT || crc(b,SV_END)!=get(b+SV_END) || !pack_valid(&p) ||
-            (b[3]!=5 && b[23]>1)) { ok=false; break; }
+            (b[3]<5 && b[23]>1)) { ok=false; break; }
         int slot=b[51],id=b[52];
         unsigned amount=b[3]>=3?b[54]:1;
         if (b[3]>=2) {
@@ -538,7 +542,7 @@ bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory)
             Change c={(int32_t)get(b+12),(int32_t)get(b+16),
                       MIN_Y+b[20]+256*b[21],b[22]};
             Fall fall=b[3]==4?(Fall){b[55],b[56],0}:(Fall){0};
-            if (b[3]==5) {
+            if (b[3]>=5) {
                 uint32_t mask=get(b+56);
                 fall.gap=b[23]>>1;
                 if (mask) {
@@ -567,7 +571,7 @@ static void sv_record(uint8_t *b,const Frontier *f,const Survival *s,unsigned se
 {
     memset(b,0,SV_SIZE);
     memcpy(b,"SV4\3",4);
-    b[3]=5;
+    b[3]=6;
     b[50]=p.qty[GRAVEL]; b[55]=p.qty[SPONGE];
     // Highest set bit marks the run length. Lower bits preserve gravel order.
     if (fall.count) put(b+56,(1u<<fall.count)|fall.gravel);
@@ -586,6 +590,8 @@ static void sv_record(uint8_t *b,const Frontier *f,const Survival *s,unsigned se
         b[23]=1|(fall.gap<<1);
     }
     memcpy(b+24,p.qty,19);
+    // AIR and GRASS have no inventory slots. Reuse their bytes in v6.
+    b[24]=p.qty[COBBLE]; b[25]=p.qty[OBSIDIAN];
     b[43]=p.food; b[44]=p.effort; b[45]=p.product; b[46]=p.ticks;
     b[53]=p.qty[TORCH_ITEM]; b[54]=amount;
     put(b+SV_END,crc(b,SV_END));
@@ -782,14 +788,34 @@ static void schedule(Flow *q,int t,int x,int y,int z)
     if (!(*word&bit)) { *word|=bit; q->count[t]++; }
 }
 
+// The contacted cell owns the reaction, independent of which fluid
+// woke it. Only full-face contacts count, including a level-7 water edge.
+static int cooling(const Flow *q,const World *w,int x,int y,int z)
+{
+    int m=w->block[z][x][y];
+    if (m==WATER) return y+1<SY && w->block[z][x][y+1]==LAVA ? ROCK:AIR;
+    if (m!=LAVA) return AIR;
+    for (int k=0;k<5;k++) {
+        int a=x-sides[k][0],b=y-sides[k][1],c=z-sides[k][2];
+        if (in_window(a,b,c) && w->block[c][a][b]==WATER)
+            return q->level[z][x][y]?COBBLE:OBSIDIAN;
+    }
+    return AIR;
+}
+
 static void refresh(Flow *q,const World *w,int x,int y,int z)
 {
     if (!in_window(x,y,z)) return;
     int old=w->block[z][x][y];
     if (old && !liquid(old)) return;
+    if (old && cooling(q,w,x,y,z)) {
+        schedule(q,old==WATER,x,y,z);
+        return;
+    }
     for (int t=0;t<2;t++) {
         int fluid=t?LAVA:WATER;
-        int current=old==fluid?q->level[z][x][y]:NO_FLOW;
+        if (old && old!=fluid) continue;
+        int current=old?q->level[z][x][y]:NO_FLOW;
         if (!current || (q->bits[t][z*SX+x]&(1u<<y))) continue;
         if (supply(q,w,x,y,z,fluid)!=current) schedule(q,t,x,y,z);
     }
@@ -914,7 +940,8 @@ int flow_step(Frontier *f,Survival *s,const World *src,World *dst,
                 bits&=~bit;
                 budget--;
                 int old=dst->block[z][x][y];
-                if (t!=2 && liquid(old) && old!=fluid && player &&
+                int product=t!=2 && liquid(old)?cooling(q,src,x,y,z):AIR;
+                if (product && old!=fluid && player &&
                     player->pos[0]>x-.31f && player->pos[0]<x+1.31f &&
                     player->pos[2]>z-.31f && player->pos[2]<z+1.31f &&
                     player->pos[1]>y-1.76f && player->pos[1]<y+1) continue;
@@ -924,22 +951,18 @@ int flow_step(Frontier *f,Survival *s,const World *src,World *dst,
                 int mat=AIR;
                 if (t==2) {
                     if (old!=WATER || !(q->dry[i]&bit)) continue;
+                } else if (product) {
+                    // Suppress stale same-fluid decay while cooling is pending.
+                    if (old==fluid) continue;
+                    mat=product;
+                    stone=true;
                 } else {
-                    if (old && !liquid(old)) continue;
-                    int current=old==fluid?q->level[z][x][y]:NO_FLOW;
+                    if (old && old!=fluid) continue;
+                    int current=old?q->level[z][x][y]:NO_FLOW;
                     if (!current) continue;
-                    // Snapshot levels stay fixed for the entire tick. A
-                    // level-only change must not be written twice in a batch.
-                    if (!t && old==LAVA) {
-                        int k=0;
-                        while (k<n && (edits[k].x!=x+q->ox || edits[k].z!=z+q->oz ||
-                               edits[k].y!=y+f->base_y)) k++;
-                        if (k<n) continue;
-                    }
                     int next=supply(q,src,x,y,z,fluid);
                     if (next==current) continue;
-                    if (old && old!=fluid) { mat=ROCK; stone=true; }
-                    else if (!next) mat=fluid;
+                    if (!next) mat=fluid;
                     else if (next!=NO_FLOW) mat=(t?LAVA_BASE:WATER_BASE)+next;
                 }
                 dst->block[z][x][y]=material(mat);

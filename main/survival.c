@@ -9,13 +9,14 @@ const Item items[ITEM_COUNT]={
     [BAR]={"INGOT",0xfd6c,STACK}, [WOOD_PICK]={"WOOD PICK",0xce0b,18},
     [STONE_PICK]={"STONE PICK",0xc65a,48}, [METAL_PICK]={"COPPER PICK",0x4ed8,96},
     [KILN]={"KILN",0xfba7,1}, [TORCH_ITEM]={"TORCH",0xffa3,STACK},
-    [GRAVEL]={"GRAVEL",0x942f,STACK}, [SPONGE]={"SPONGE",0xfec5,STACK}
+    [GRAVEL]={"GRAVEL",0x942f,STACK}, [SPONGE]={"SPONGE",0xfec5,STACK},
+    [COBBLE]={"COBBLE",0x8410,STACK}, [OBSIDIAN]={"OBSIDIAN",0x50d1,STACK}
 };
 const char *const notices[]={"","NEED MATERIAL","STACK FULL","NEED PICK","NO TARGET",
                               "BLOCKED","KILN BUSY","SAVE ERROR","FULL ENERGY","CANNOT USE","PLACE OR APPROACH KILN","RESPAWN"};
 const uint8_t hotbar[BAR_SIZE]={EARTH,SAND,LOG,ROCK,BRICK,KILN,TORCH_ITEM};
 static const uint8_t bag_ids[]={EARTH,SAND,LOG,ROCK,BRICK,COPPER,BAR,FRUIT,MEAL,
-                                 WOOD_PICK,STONE_PICK,METAL_PICK,KILN,TORCH_ITEM,GRAVEL,SPONGE};
+                                 WOOD_PICK,STONE_PICK,METAL_PICK,KILN,TORCH_ITEM,GRAVEL,SPONGE,COBBLE,OBSIDIAN};
 static const Recipe craft[]={
     {WOOD_PICK,18,LOG,2,0,0}, {STONE_PICK,48,ROCK,3,LOG,1},
     {KILN,1,ROCK,5,EARTH,2}, {METAL_PICK,96,BAR,3,LOG,1},
@@ -107,7 +108,7 @@ int pack_edit(Pack *p,unsigned mat,bool place)
     if (mat==SLAB || mat==DOUBLE_SLAB) mat=BRICK;
     if (mat==TORCH) mat=TORCH_ITEM;
     if (place) {
-        if (mat==GRAVEL || mat==SPONGE) {
+        if (mat==GRAVEL || mat==SPONGE || mat==COBBLE || mat==OBSIDIAN) {
             if (!p->qty[mat]) return NEED;
             p->qty[mat]--;
             return OKAY;
@@ -124,7 +125,7 @@ int pack_edit(Pack *p,unsigned mat,bool place)
     case GRASS: case SNOW: drop=EARTH; break;
     case PINE: case GOLD: drop=FRUIT; break;
     case GRAVEL: case SPONGE: case EARTH: case SAND: case BRICK: case LOG: case TORCH_ITEM: break;
-    case ROCK: case COPPER:
+    case ROCK: case COPPER: case COBBLE: case OBSIDIAN:
         tool=mine_tool(p,mat);
         if (!tool) return TOOL;
         break;
@@ -141,7 +142,11 @@ int pack_edit(Pack *p,unsigned mat,bool place)
 
 int mine_tool(const Pack *p,int material)
 {
-    if (!p || (material!=ROCK && material!=COPPER)) return 0;
+    if (!p) return 0;
+    // Copper is the current top tier in esp-mc.
+    if (material==OBSIDIAN) return p->qty[METAL_PICK]?METAL_PICK:0;
+    if (material==COBBLE) material=ROCK;
+    if (material!=ROCK && material!=COPPER) return 0;
     for (int i=material==ROCK?WOOD_PICK:STONE_PICK;i<=METAL_PICK;i++)
         if (p->qty[i]) return i;
     return 0;
@@ -161,9 +166,10 @@ bool mine_tick(Mining *m,const Pack *p,const Hit *hit,int ms)
     int duration=300;
     if (p) {
         duration=mat==LOG?950:(mat==PINE || mat==GOLD)?180:400;
-        if (mat==ROCK || mat==COPPER) {
+        if (mat==ROCK || mat==COPPER || mat==COBBLE || mat==OBSIDIAN) {
             int tool=mine_tool(p,mat);
             duration=tool?(tool==WOOD_PICK?1300:tool==STONE_PICK?850:480)+(mat==COPPER?300:0):280;
+            if (tool && mat==OBSIDIAN) duration=4500;
         }
     }
     if (m->required!=duration || m->material!=mat || memcmp(m->cell,hit->cell,sizeof(m->cell))) {
@@ -217,7 +223,7 @@ bool fall_damage(Vitals *life,float distance)
 }
 
 static const uint8_t choices[]={GRASS,EARTH,SAND,SNOW,ROCK,COPPER,LOG,PINE,GOLD,
-                                BRICK,SLAB,FURNACE,TORCH,ICE,WATER,LAVA,GRAVEL,SPONGE};
+                                BRICK,SLAB,FURNACE,TORCH,ICE,WATER,LAVA,GRAVEL,SPONGE,COBBLE,OBSIDIAN};
 
 int build_count(void) { return LEN(choices); }
 int build_choice(int row) { return (unsigned)row<LEN(choices)?choices[row]:AIR; }
