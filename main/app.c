@@ -545,6 +545,7 @@ static void draw(void *arg)
                     memcpy(stage->block,w->block,sizeof(w->block));
                     memcpy(stage->above,w->above,sizeof(w->above));
                     ok=mesh_window(stage);
+                    if (ok) surface_copy(stage,w);
                     if (ok) { World *tmp=w; w=stage; stage=tmp; }
                 }
                 if (!ok) { video_set(current); feedback=1; }
@@ -757,6 +758,7 @@ static void draw(void *arg)
                     }
                 }
                 building=survival?hotbar[slot]:bar.blocks[bar.slot];
+                if (survival && modifier && building==EARTH) building=WET_SPONGE;
                 if (survival && modifier && building==ROCK) building=COBBLE;
                 if (survival && modifier && building==LOG) building=OBSIDIAN;
                 if (survival && modifier && building==SAND) building=GRAVEL;
@@ -862,7 +864,7 @@ static void draw(void *arg)
                 float swing=now-swing_start<240000?sinf((now-swing_start)*.00001308997f):0;
                 if (mining.required) swing=fabsf(sinf(mining.elapsed*.01309f));
                 unsigned held_id=building==KILN?FURNACE:building;
-                unsigned shown_id=(building==GRAVEL || building==SPONGE || building==COBBLE || building==OBSIDIAN)?building:hotbar[slot];
+                unsigned shown_id=(building==GRAVEL || building==SPONGE || building==WET_SPONGE || building==COBBLE || building==OBSIDIAN)?building:hotbar[slot];
                 bool empty=survival && (!pack.qty[shown_id] || (building==KILN && state.kiln.mat));
                 if (empty || mining.required) {
                     int tool=survival?mine_tool(&pack,mining.material):0;

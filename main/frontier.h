@@ -10,12 +10,14 @@ typedef struct {
     uint32_t stamp;
     uint8_t palette[16],bits,pages[8];
 } SectionEntry;
-enum { FLOW_WATER=1, FLOW_LAVA=2, FLOW_DRAIN=4, FLOW_BATCH=24, FLOW_RESERVE=2048 };
+enum { FLOW_WATER=1, FLOW_LAVA=2, FLOW_DRAIN=4, FLOW_BATCH=24, SPONGE_LIMIT=64, SPONGE_DEPTH=6, FLOW_RESERVE=2048 };
 typedef struct {
     // One bit per target, no heap allocations or duplicate queue entries.
-    uint32_t bits[3][SX*SZ],dry[SX*SZ];
+    uint32_t bits[3][SX*SZ];
     // Zero is a spring. Water runs 1..7, lava 1..3, both fall at 8.
     uint8_t level[SZ][SX][SY];
+    // Direct-mapped first-step masks, valid only for one world snapshot.
+    uint32_t routes[256];
     unsigned count[3],cursor[3];
     int ox,oz;
     bool stopped;
@@ -27,7 +29,7 @@ typedef struct {
     Change log[2*MAX_CHANGES];
     uint16_t next[2*MAX_CHANGES],heads[BUCKETS];
     SectionEntry cache[CACHE_SLOTS];
-    uint8_t page[PAGES][PAGE_SIZE],allocated[PAGES],scratch[4096];
+    uint8_t page[PAGES][PAGE_SIZE],allocated[PAGES],scratch[(SPONGE_LIMIT+1)*64];
     char path[96];
     bool failed,classic;
     int base_y;

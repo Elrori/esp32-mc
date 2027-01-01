@@ -2,7 +2,7 @@
 #include "frontier.h"
 
 // Terrain IDs stay stable. Additional item IDs never enter the voxel array.
-enum { FRUIT=12, BAR, MEAL, WOOD_PICK, STONE_PICK, METAL_PICK, KILN, TORCH_ITEM, ITEM_COUNT=OBSIDIAN+1 };
+enum { FRUIT=12, BAR, MEAL, WOOD_PICK, STONE_PICK, METAL_PICK, KILN, TORCH_ITEM, ITEM_COUNT=WET_SPONGE+1 };
 enum { BAG, MAKE, FIRE, TABS, FINISH=TABS, PICKUP, CHECKPOINT };
 enum { OKAY, NEED, FULL, TOOL, RANGE_ERR, OCCUPIED, WAIT, STORAGE, SATIATED, UNUSABLE, NEAR_KILN, RESPAWN };
 enum { BAR_SIZE=7, STACK=64, COOK_TICKS=100 };
@@ -41,7 +41,7 @@ unsigned sunlight(unsigned clock);
 bool fall_damage(Vitals *life,float distance);
 
 unsigned flow_pending(const Frontier *f);
-void flow_scan(Frontier *f,const World *w,int ox,int oz);
+void flow_scan(Frontier *f,World *w,int ox,int oz);
 int flow_step(Frontier *f,Survival *s,const World *src,World *dst,
               const Player *player,unsigned due);
 bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory);

@@ -83,6 +83,7 @@ static void flat(void)
     }
     assert(frontier_open(&f,920,".") && frontier_window(&f,&a,-16,32,-32));
     assert(!flow_pending(&f) && f.flow.level[32][23][9]==7);
+    assert(water_corner(&a,24,9,32)==1);
     // Replace the source by placing a block against the floor.
     p=(Player){.pos={16.5f,11,32.5f},.pitch=-1.56f};
     assert(frontier_edit(&f,&a,&b,-16,-32,&p,true,BRICK));

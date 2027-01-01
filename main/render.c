@@ -14,7 +14,8 @@ typedef struct { float x,z,u,v; } Edge;
 typedef struct {
     float eye[3], sy,cy,sp,cp;
     float kx,ky,far_z;
-    bool fog,submerged;
+    bool fog,submerged,sloped,shore;
+    const World *world;
     int width;
     uint16_t *pixels,*depth;
     Stats stats;
@@ -69,7 +70,7 @@ void textures_init(void)
         {115,70,43},{41,133,86},{239,150,37},{40,168,205},{181,130,95},
         {224,242,247},{167,99,70},{95,87,83},{146,94,57},
         [ICE]={135,204,246},[LAVA]={242,84,11},[GRAVEL]={143,126,119},[SPONGE]={222,196,52},
-        [COBBLE]={113,116,124},[OBSIDIAN]={38,28,58}
+        [COBBLE]={113,116,124},[OBSIDIAN]={38,28,58},[WET_SPONGE]={110,136,76}
     };
     sun=255;
     for (int m=0;m<TEXTURES;m++) {
@@ -95,7 +96,7 @@ void textures_init(void)
             }
             if (m==OBSIDIAN) value=((x+2*y)%13==0 && (r>>30))?7:1+(r>>30);
             if (m==GRAVEL) value=(r>>29);
-            if (m==SPONGE) value=((x/2*13+y/2*17+x/2*(y/2))%7<2)?0:5+(r>>31);
+            if (m==SPONGE || m==WET_SPONGE) value=((x/2*13+y/2*17+x/2*(y/2))%7<2)?0:5+(r>>31);
             if (m==LAVA) value=((x/3+y/3+x*y/13)%5<2)?7:1;
             if (m==WATER) value=((x/4+y*5)%11<2)?7:3;
             if (m==PINE || m==GOLD) value=(r>>15)&7;
@@ -202,11 +203,11 @@ static inline Vertex mix(Vertex a,Vertex b,float t)
 }
 
 // A convex quad intersected by one plane has at most five vertices.
-static int clip(const Vertex in[4],Vertex out[6])
+static int clip(const Vertex *in,int count,Vertex out[6])
 {
     int n=0;
-    Vertex a=in[3];
-    for (int i=0;i<4;i++) {
+    Vertex a=in[count-1];
+    for (int i=0;i<count;i++) {
         Vertex b=in[i];
         if ((a.z>=NEAR_PLANE)!=(b.z>=NEAR_PLANE)) {
             Vertex c=mix(a,b,(NEAR_PLANE-a.z)/(b.z-a.z));
@@ -317,10 +318,10 @@ static void polygon(View *v,Vertex *p,int n,int mat,int light)
     }
 }
 
-static void face(View *v,const Quad *q,int shade)
+static void draw_face(View *v,const Quad *q,int shade,bool stream)
 {
     if (shade&SUBMERGED_SHADE) {
-        if (!v->submerged) return;
+        if (!v->submerged && !(v->shore && q->axis!=1)) return;
         shade&=~SUBMERGED_SHADE;
     }
     int d=q->axis, a=d==2?0:d+1, b=d==0?2:d-1;
@@ -328,7 +329,8 @@ static void face(View *v,const Quad *q,int shade)
     bool half_top=mat==SLAB && d==1 && q->sign>0;
     float offset=half_top?-.5f:0;
     if (mat==TORCH) offset=d==1?(q->sign>0?-.25f:0):-.375f*q->sign;
-    if ((v->eye[d]-q->start[d]-offset)*q->sign<=0) return;
+    bool slope=stream && d==1 && q->sign>0;
+    if (!slope && (v->eye[d]-q->start[d]-offset)*q->sign<=0) return;
     float p[3];
     for (int i=0;i<3;i++) p[i]=q->start[i]-v->eye[i];
     // A sphere centered on the face bounds the rectangle. Use a conservative
@@ -342,7 +344,7 @@ static void face(View *v,const Quad *q,int shade)
     else if (q->material&UPPER_STRIP) cy+=.25f;
     float h0=cx*v->sy+cz*v->cy;
     float z0=cy*v->sp+h0*v->cp;
-    float bound=.66f*(q->du+q->dv);
+    float bound=.66f*(q->du+q->dv)+(slope?1.f:0.f);
     if (z0+bound<NEAR_PLANE || z0-bound>v->far_z || fabsf(cx*v->cy-cz*v->sy)>z0*v->kx+bound ||
         fabsf(cy*v->cp-h0*v->sp)>z0*v->ky+bound) return;
     Vertex raw[4],clipped[6];
@@ -367,6 +369,15 @@ static void face(View *v,const Quad *q,int shade)
         if (q->material&UPPER_STRIP) { if (a==1) u+=.5f; else w+=.5f; }
         p[a]=q->start[a]-v->eye[a]+u;
         p[b]=q->start[b]-v->eye[b]+w;
+        if (stream && (slope || (d!=1 && (a==1?u:w)==1))) {
+            int x=q->start[0]+(a==0?(int)u:b==0?(int)w:0);
+            int z=q->start[2]+(a==2?(int)u:b==2?(int)w:0);
+            int y=q->start[1]-slope;
+            unsigned top=water_corner(v->world,x,y,z);
+            float height=top*.125f;
+            if ((q->material&UPPER_STRIP) && height<.5f) height=.5f;
+            p[1]=y+height-v->eye[1];
+        }
         float h=p[0]*v->sy+p[2]*v->cy;
         float x=p[0]*v->cy-p[2]*v->sy, y=p[1]*v->cp-h*v->sp, z=p[1]*v->sp+h*v->cp;
         float mx=z*half, my=z*(VIEW_H*.5f/FOCUS);
@@ -376,7 +387,7 @@ static void face(View *v,const Quad *q,int shade)
     if (outside) return;
     bool near=raw[0].z<NEAR_PLANE || raw[1].z<NEAR_PLANE ||
               raw[2].z<NEAR_PLANE || raw[3].z<NEAR_PLANE;
-    int n=near?clip(raw,clipped):4;
+    int n=near && !slope?clip(raw,4,clipped):4;
     if (n<3) return;
     v->stats.submitted++;
     if (mat==SLAB || mat==DOUBLE_SLAB) mat=BRICK;
@@ -391,7 +402,31 @@ static void face(View *v,const Quad *q,int shade)
     if (torch && glow[torch]>(bank?sky_factor(indirect):sun)) bank=1+torch;
     if (v->fog && !bank && z0>19.f) bank=z0>27.f?7:6;
     light+=bank*4;
-    polygon(v,near?clipped:raw,n,mat,light);
+    if (slope) {
+        // A sloping top can be non-planar. Clip each triangle separately.
+        for (int k=1;k<=2;k++) {
+            Vertex tri[3]={raw[0],raw[k],raw[k+1]};
+            int count=near?clip(tri,3,clipped):3;
+            if (count>=3) polygon(v,near?clipped:tri,count,mat,light);
+        }
+    } else polygon(v,near?clipped:raw,n,mat,light);
+}
+
+static void face(View *v,const Quad *q,int shade)
+{
+    int d=q->axis;
+    if (!v->sloped || (q->material&127)!=WATER || (d==1 && q->sign<0)) {
+        draw_face(v,q,shade,false);
+        return;
+    }
+    // Subdivide only at draw time, preserving the bounded greedy mesh.
+    int a=(d+1)%3,b=(d+2)%3;
+    for (int i=0;i<q->du;i++) for (int j=0;j<q->dv;j++) {
+        Quad cell=*q;
+        cell.start[a]+=i; cell.start[b]+=j;
+        cell.du=cell.dv=1;
+        draw_face(v,&cell,shade,true);
+    }
 }
 
 static void sky(View *v)
@@ -415,7 +450,7 @@ static void sky(View *v)
 
 Stats render(const World *world,Camera camera,int width,uint16_t *color,uint16_t *depth)
 {
-    View v={.eye={camera.x,camera.y,camera.z},.width=width,.pixels=color,.depth=depth,
+    View v={.world=world,.eye={camera.x,camera.y,camera.z},.width=width,.pixels=color,.depth=depth,
             .sy=sinf(camera.yaw),.cy=cosf(camera.yaw),.sp=sinf(camera.pitch),.cp=cosf(camera.pitch)};
     memset(depth,0,(size_t)width*VIEW_H*sizeof(*depth));
     sky(&v);
@@ -450,6 +485,14 @@ Stats render(const World *world,Camera camera,int width,uint16_t *color,uint16_t
     }
     for (int j=0;j<count;j++) {
         const Group *g=&world->group[order[j]];
+        int section=((g->center[2]/SECTION)*(SX/SECTION)+g->center[0]/SECTION)*(SY/SECTION)+g->center[1]/SECTION;
+        v.sloped=world->streams[section]!=0;
+        // Shoreline walls can be in the section adjacent to a sloping cell.
+        v.shore=v.sloped ||
+            (g->center[0]>=SECTION && world->streams[section-2]) ||
+            (g->center[0]<SX-SECTION && world->streams[section+2]) ||
+            (g->center[2]>=SECTION && world->streams[section-8]) ||
+            (g->center[2]<SZ-SECTION && world->streams[section+8]);
         if (!world->batched) {
             for (unsigned i=g->first;i<g->first+g->count;i++) face(&v,&world->faces[i],world->shade[i]);
             continue;
@@ -464,7 +507,7 @@ Stats render(const World *world,Camera camera,int width,uint16_t *color,uint16_t
                 unsigned last=ends[1];
                 if (prev==last) continue;
                 unsigned start=eye>=k+1?ends[0]:prev;
-                unsigned stop=eye<=k?ends[0]:last;
+                unsigned stop=eye<=k && !(v.sloped && d==1)?ends[0]:last;
                 for (unsigned i=g->first+start;i<g->first+stop;i++)
                     face(&v,&world->faces[i],world->shade[i]);
                 prev=last;

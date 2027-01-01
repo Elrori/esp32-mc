@@ -474,9 +474,7 @@ bool frontier_edit(Frontier *f,const World *src,World *dst,int x,int z,
     if (!stage_edit(src,dst,p,place,mat,f->base_y==MIN_Y,f->base_y+SY>MAX_Y,&edit)) return false;
     Change c={x+edit.cell[0],z+edit.cell[2],f->base_y+edit.cell[1],edit.mat};
     if (!append_edit(f,c,edit.fall)) return false;
-    if (edit.mat==SPONGE || src->block[edit.cell[2]][edit.cell[0]][edit.cell[1]]==SPONGE)
-        flow_scan(f,dst,x,z);
-    else wake_column(f,dst,edit.cell[0],edit.cell[2]);
+    wake_column(f,dst,edit.cell[0],edit.cell[2]);
     return true;
 }
 
@@ -494,7 +492,7 @@ int frontier_vertical(int base,float feet)
 
 // A survival transaction always includes the post-action pack. No MC2 side write.
 enum { SV_SIZE=64, SV_END=60, SV_LIMIT=65536 };
-_Static_assert(TORCH_ITEM==19 && GRAVEL==20 && SPONGE==21 && COBBLE==22 && OBSIDIAN==23 && ITEM_COUNT==24,"SV4 v6 inventory layout");
+_Static_assert(TORCH_ITEM==19 && GRAVEL==20 && SPONGE==21 && COBBLE==22 && OBSIDIAN==23 && WET_SPONGE==24 && ITEM_COUNT==25,"SV4 v7 inventory layout");
 
 bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory)
 {
@@ -515,7 +513,11 @@ bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory)
     while (fread(b,1,sizeof(b),fp)==sizeof(b)) {
         Pack p={.food=b[43],.effort=b[44],.product=b[45],.ticks=b[46]};
         memcpy(p.qty,b+24,19);
-        if (b[3]==6) {
+        if (b[3]==7) {
+            p.qty[WET_SPONGE]=b[24+PINE];
+            p.qty[PINE]=0;
+        }
+        if (b[3]>=6) {
             p.qty[COBBLE]=b[24]; p.qty[OBSIDIAN]=b[25];
             p.qty[AIR]=p.qty[GRASS]=0;
         }
@@ -524,7 +526,7 @@ bool survival_open(Frontier *f,Survival *s,uint32_t seed,const char *directory)
             p.qty[GRAVEL]=b[50]; p.qty[SPONGE]=b[55];
             if (b[23]>63 || (b[23] && !(b[23]&1)) || (!b[23] && get(b+56))) { ok=false; break; }
         }
-        if (memcmp(b,"SV4",3) || (b[3]<1 || b[3]>6) || get(b+4)!=seed || get(b+8)!=s->seq ||
+        if (memcmp(b,"SV4",3) || (b[3]<1 || b[3]>7) || get(b+4)!=seed || get(b+8)!=s->seq ||
             s->seq>=SV_LIMIT || crc(b,SV_END)!=get(b+SV_END) || !pack_valid(&p) ||
             (b[3]<5 && b[23]>1)) { ok=false; break; }
         int slot=b[51],id=b[52];
@@ -571,7 +573,7 @@ static void sv_record(uint8_t *b,const Frontier *f,const Survival *s,unsigned se
 {
     memset(b,0,SV_SIZE);
     memcpy(b,"SV4\3",4);
-    b[3]=6;
+    b[3]=7;
     b[50]=p.qty[GRAVEL]; b[55]=p.qty[SPONGE];
     // Highest set bit marks the run length. Lower bits preserve gravel order.
     if (fall.count) put(b+56,(1u<<fall.count)|fall.gravel);
@@ -592,6 +594,7 @@ static void sv_record(uint8_t *b,const Frontier *f,const Survival *s,unsigned se
     memcpy(b+24,p.qty,19);
     // AIR and GRASS have no inventory slots. Reuse their bytes in v6.
     b[24]=p.qty[COBBLE]; b[25]=p.qty[OBSIDIAN];
+    b[24+PINE]=p.qty[WET_SPONGE]; // Foliage drops berries, never PINE.
     b[43]=p.food; b[44]=p.effort; b[45]=p.product; b[46]=p.ticks;
     b[53]=p.qty[TORCH_ITEM]; b[54]=amount;
     put(b+SV_END,crc(b,SV_END));
@@ -678,8 +681,7 @@ int survival_edit(Frontier *f,Survival *s,const World *src,World *dst,
     }
     int rc=commit_pack(f,s,next,&c,slot,drop,amount,edit.fall);
     if (rc==OKAY) {
-        if (edit.mat==SPONGE || h.material==SPONGE) flow_scan(f,dst,ox,oz);
-        else wake_column(f,dst,edit.cell[0],edit.cell[2]);
+        wake_column(f,dst,edit.cell[0],edit.cell[2]);
     }
     return rc;
 }
@@ -753,11 +755,43 @@ static bool in_window(int x,int y,int z)
     return (unsigned)x<SX && (unsigned)y<SY && (unsigned)z<SZ;
 }
 
+// Shortest descending routes. Each BFS entry carries the union of first
+// moves on shortest paths to it, so equal outlets split the stream.
+static unsigned outlets(const Flow *q,const World *w,int x,int y,int z,int remaining)
+{
+    if (!y || !w->block[z][x][y-1]) return 15;
+    enum { R=4, DIAM=2*R+1, CELLS=1+2*R*(R+1) };
+    uint8_t moves[DIAM*DIAM]={0},dist[DIAM*DIAM]={0},queue[CELLS];
+    int head=0,tail=1;
+    queue[0]=R*DIAM+R;
+    for (int depth=1;depth<=R && depth<=remaining && head<tail;depth++) {
+        int end=tail;
+        unsigned found=0;
+        while (head<end) {
+            int v=queue[head++];
+            for (int k=0;k<4;k++) {
+                int next=v+sides[k][0]+DIAM*sides[k][2];
+                if (next==queue[0] || (dist[next] && dist[next]!=depth)) continue;
+                int a=x+next%DIAM-R,b=z+next/DIAM-R;
+                if (!in_window(a,y,b)) continue;
+                int m=w->block[b][a][y];
+                if (m && (m!=WATER || !q->level[b][a][y])) continue;
+                if (!dist[next]) { dist[next]=depth; queue[tail++]=next; }
+                moves[next]|=depth==1?1u<<k:moves[v];
+                int below=w->block[b][a][y-1];
+                if (!below || (below==WATER && q->level[b][a][y-1]==FALLING))
+                    found|=moves[next];
+            }
+        }
+        if (found) return found;
+    }
+    return 15;
+}
+
 // Sources never decay. A falling column starts a new horizontal run only
 // where it lands. A fluid cell cannot use its own previous level as supply.
-static int supply(const Flow *q,const World *w,int x,int y,int z,int fluid)
+static int supply(Flow *q,const World *w,int x,int y,int z,int fluid)
 {
-    if (fluid==WATER && (q->dry[z*SX+x]&(1u<<y))) return NO_FLOW;
     int best=NO_FLOW,sources=0,range=fluid==WATER?7:3;
     for (int k=0;k<4;k++) {
         int a=x+sides[k][0],b=z+sides[k][2];
@@ -769,7 +803,16 @@ static int supply(const Flow *q,const World *w,int x,int y,int z,int fluid)
             if (!below || (liquid(below) && (below!=fluid || level==FALLING))) continue;
             if (level==FALLING) level=0;
         }
-        if (level<range && level+1<best) best=level+1;
+        if (level>=range || level+1>=best) continue;
+        if (fluid==WATER) {
+            unsigned key=1+((b*SX+a)*SY+y);
+            unsigned slot=(key*2654435761u)>>24;
+            unsigned entry=q->routes[slot];
+            if ((entry>>4)!=key)
+                entry=q->routes[slot]=(key<<4)|outlets(q,w,a,y,b,range-level);
+            if (!(entry&(1u<<(k^1)))) continue;
+        }
+        best=level+1;
     }
     // Only horizontal springs count. Don't promote a suspended waterfall,
     // a torch, a lower slab, or a cell with an unknown floor.
@@ -807,6 +850,16 @@ static void refresh(Flow *q,const World *w,int x,int y,int z)
 {
     if (!in_window(x,y,z)) return;
     int old=w->block[z][x][y];
+    if (old==SPONGE) {
+        for (int k=0;k<6;k++) {
+            int a=x+(k==0)-(k==1),b=y+(k==2)-(k==3),c=z+(k==4)-(k==5);
+            if (in_window(a,b,c) && w->block[c][a][b]==WATER) {
+                schedule(q,2,x,y,z);
+                break;
+            }
+        }
+        return;
+    }
     if (old && !liquid(old)) return;
     if (old && cooling(q,w,x,y,z)) {
         schedule(q,old==WATER,x,y,z);
@@ -836,63 +889,63 @@ static void wake(Flow *q,const World *w,int x,int y,int z)
 
 static void wake_column(Frontier *f,const World *w,int x,int z)
 {
+    memset(f->flow.routes,0,sizeof(f->flow.routes));
     for (int y=0;y<SY;y++)
         if (!liquid(w->block[z][x][y])) f->flow.level[z][x][y]=0;
     for (int y=0;y<SY;y++) wake(&f->flow,w,x,y,z);
-}
-
-// Mark the union of the five-cell cubes. Rebuilding on deletion preserves
-// overlaps. Only journal edits can introduce a sponge beyond the window.
-static void sponge_zone(Flow *q,int x,int y,int z)
-{
-    int lo=y<2?0:y-2, hi=y+2<SY?y+2:SY-1;
-    uint32_t mask=((1u<<(hi-lo+1))-1u)<<lo;
-    for (int k=z-2;k<=z+2;k++) for (int j=x-2;j<=x+2;j++)
-        if ((unsigned)k<SZ && (unsigned)j<SX) q->dry[k*SX+j]|=mask;
-}
-
-static void sponge_halo(const Frontier *f,Flow *q)
-{
-    for (unsigned i=0;i<f->count;i++) {
-        Change c=f->log[i];
-        if (c.mat!=SPONGE) continue;
-        int64_t x=(int64_t)c.x-q->ox,z=(int64_t)c.z-q->oz;
-        int y=c.y-f->base_y;
-        if (x < -2 || x>=SX+2 || z < -2 || z>=SZ+2 || y < -2 || y>=SY+2 ||
-            in_window(x,y,z)) continue;
-        // A later AIR or replacement must win over an old sponge record.
-        unsigned link=f->heads[bucket(c.x,c.y,c.z)];
-        while (link) {
-            Change v=f->log[link-1];
-            if (v.x==c.x && v.y==c.y && v.z==c.z) break;
-            link=f->next[link-1];
-        }
-        if (link==i+1) sponge_zone(q,x,y,z);
+    // A newly opened or blocked exit can reroute an already settled source.
+    for (int a=x-4;a<=x+4;a++) for (int b=z-4;b<=z+4;b++) {
+        if (!in_window(a,0,b) || abs(x-a)+abs(z-b)>4) continue;
+        for (int y=0;y<SY;y++) if (w->block[b][a][y]==WATER)
+            for (int k=0;k<4;k++) refresh(&f->flow,w,a+sides[k][0],y,b+sides[k][2]);
     }
 }
 
-void flow_scan(Frontier *f,const World *w,int ox,int oz)
+// A single six-connected flood per sponge, using the staged blocks as
+// the visited set. The first record wets the sponge even on prefix replay.
+static int absorb(Frontier *f,World *w,int x,int y,int z,Change *edits,uint32_t *mask)
+{
+    Flow *q=&f->flow;
+    if (w->block[z][x][y]!=SPONGE) return 0;
+    edits[0]=(Change){x+q->ox,z+q->oz,y+f->base_y,WET_SPONGE};
+    int head=0,n=1;
+    for (int d=0;d<SPONGE_DEPTH && head<n;d++) {
+        int end=n;
+        while (head<end) {
+            Change c=edits[head++];
+            for (int k=0;k<6 && n<=SPONGE_LIMIT;k++) {
+                int a=c.x-q->ox+(k==0)-(k==1),b=c.y-f->base_y+(k==2)-(k==3);
+                int h=c.z-q->oz+(k==4)-(k==5);
+                if (!in_window(a,b,h) || b+f->base_y<=MIN_Y || w->block[h][a][b]!=WATER) continue;
+                w->block[h][a][b]=AIR;
+                edits[n++]=(Change){a+q->ox,h+q->oz,b+f->base_y,AIR};
+                *mask|=mesh_neighbours(a,b,h);
+            }
+        }
+    }
+    if (n==1) return 0;
+    w->block[z][x][y]=WET_SPONGE;
+    *mask|=mesh_neighbours(x,y,z);
+    return n;
+}
+
+void flow_scan(Frontier *f,World *w,int ox,int oz)
 {
     Flow *q=&f->flow;
     memset(q,0,sizeof(*q));
     q->ox=ox; q->oz=oz;
-    sponge_halo(f,q);
+    surface_copy(w,NULL);
     // Replay in chronological order. A later source, drain or solid wins.
     for (unsigned i=0;i<f->count;i++) {
         Change c=f->log[i];
         int x=c.x-ox,y=c.y-f->base_y,z=c.z-oz;
-        if (in_window(x,y,z)) q->level[z][x][y]=flow_level(c.mat);
-    }
-    for (int z=0;z<SZ;z++) for (int x=0;x<SX;x++) for (int y=0;y<SY;y++)
-        if (w->block[z][x][y]==SPONGE) sponge_zone(q,x,y,z);
-    for (int z=0;z<SZ;z++) for (int x=0;x<SX;x++) for (int y=0;y<SY;y++) {
-        int m=w->block[z][x][y];
-        if (!liquid(m)) continue;
-        if (m==WATER && (q->dry[z*SX+x]&(1u<<y))) {
-            q->bits[2][z*SX+x]|=1u<<y;
-            q->count[2]++;
-            continue;
+        if (in_window(x,y,z)) {
+            q->level[z][x][y]=flow_level(c.mat);
+            surface_set(w,x,y,z,material(c.mat)==WATER?flow_level(c.mat):0);
         }
+    }
+    for (int z=0;z<SZ;z++) for (int x=0;x<SX;x++) for (int y=0;y<SY;y++) {
+        if (!liquid(w->block[z][x][y])) continue;
         wake(q,w,x,y,z);
     }
 }
@@ -913,12 +966,13 @@ int flow_step(Frontier *f,Survival *s,const World *src,World *dst,
     Flow *q=&f->flow;
     due&=flow_pending(f);
     if (!due || src==dst) return 0;
-    if (f->count-f->legacy+FLOW_BATCH+FLOW_RESERVE>MAX_CHANGES ||
-        (s && (s->seq+FLOW_BATCH+FLOW_RESERVE>SV_LIMIT || !pack_valid(&s->pack)))) {
+    unsigned reserve=(due==FLOW_DRAIN?SPONGE_LIMIT+1:FLOW_BATCH)+FLOW_RESERVE;
+    if (f->count-f->legacy+reserve>MAX_CHANGES ||
+        (s && (s->seq+reserve>SV_LIMIT || !pack_valid(&s->pack)))) {
         q->stopped=true;
         return -1;
     }
-    Change edits[FLOW_BATCH];
+    Change edits[SPONGE_LIMIT+1];
     int n=0,first[3]={0};
     bool stone=false;
     uint32_t mask=0;
@@ -926,7 +980,7 @@ int flow_step(Frontier *f,Survival *s,const World *src,World *dst,
     for (int t=2;t>=0;t--) {
         if (!(due&(1u<<t))) continue;
         int fluid=t?LAVA:WATER;
-        int budget=due==(FLOW_WATER|FLOW_LAVA)?FLOW_BATCH/2:FLOW_BATCH;
+        int budget=t==2?1:due==(FLOW_WATER|FLOW_LAVA)?FLOW_BATCH/2:FLOW_BATCH;
         // Visit each column at most once. The cursor rotates even when a
         // source is obstructed by the player or a previous batch.
         for (int j=0;j<SX*SZ && q->count[t] && budget;j++) {
@@ -950,7 +1004,9 @@ int flow_step(Frontier *f,Survival *s,const World *src,World *dst,
                 if (old!=src->block[z][x][y] || y+f->base_y<=MIN_Y) continue;
                 int mat=AIR;
                 if (t==2) {
-                    if (old!=WATER || !(q->dry[i]&bit)) continue;
+                    n=absorb(f,dst,x,y,z,edits,&mask);
+                    first[0]=x; first[1]=y; first[2]=z;
+                    continue;
                 } else if (product) {
                     // Suppress stale same-fluid decay while cooling is pending.
                     if (old==fluid) continue;
@@ -983,7 +1039,7 @@ int flow_step(Frontier *f,Survival *s,const World *src,World *dst,
     if (*f->path) {
         // Reuse the terrain generator's scratch after meshing. One flush per
         // batch, individually CRC-protected records allow replay of a prefix.
-        _Static_assert(FLOW_BATCH*SV_SIZE<=sizeof(f->scratch),"flow scratch");
+        _Static_assert((SPONGE_LIMIT+1)*SV_SIZE<=sizeof(f->scratch),"flow scratch");
         unsigned size=s?SV_SIZE:RECORD,seq=s?s->seq:f->records;
         for (int i=0;i<n;i++) {
             uint8_t *b=f->scratch+i*size;
@@ -998,8 +1054,10 @@ int flow_step(Frontier *f,Survival *s,const World *src,World *dst,
     for (int i=0;i<n;i++) {
         Change c=edits[i];
         index_change(f,c);
+        surface_set(dst,c.x-q->ox,c.y-f->base_y,c.z-q->oz,material(c.mat)==WATER?flow_level(c.mat):0);
         q->level[c.z-q->oz][c.x-q->ox][c.y-f->base_y]=flow_level(c.mat);
     }
+    memset(q->routes,0,sizeof(q->routes));
     for (int i=0;i<n;i++) {
         Change c=edits[i];
         wake(q,dst,c.x-q->ox,c.y-f->base_y,c.z-q->oz);

@@ -248,11 +248,15 @@ bool stage_edit(const World *src,World *stage,const Player *p,bool place,uint8_t
     if (floor_locked && !h.cell[1]) return false;
     int x=h.cell[0],y=h.cell[1],z=h.cell[2];
     if (falling_at(src,x,z)) return false;
-    if (mat==WATER) {
-        for (int k=z-2;k<=z+2;k++) for (int j=x-2;j<=x+2;j++)
-        for (int i=y-2;i<=y+2;i++)
-            if ((unsigned)k<SZ && (unsigned)j<SX && (unsigned)i<SY &&
-                src->block[k][j][i]==SPONGE) return false;
+    // Replacing an isolated water cell consumes it immediately. For a
+    // connected pool leave a dry sponge for the terrain worker to process.
+    if (place && mat==SPONGE && src->block[z][x][y]==WATER) {
+        mat=WET_SPONGE;
+        for (int d=0;d<3;d++) for (int sign=-1;sign<=1;sign+=2) {
+            int v[3]={x,y,z};
+            v[d]+=sign;
+            if (inside(v) && src->block[v[2]][v[0]][v[1]]==WATER) mat=SPONGE;
+        }
     }
     const uint8_t *col=src->block[z][x];
     int top=y,bottom=y;

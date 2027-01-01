@@ -25,7 +25,7 @@ mkdir "$fixture/field"
 gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c tests/p5.c -lm -o out/test-p5
 (cd "$fixture" && "$root/out/test-p5")
 python3 tests/pack.py "$fixture"
-gcc "${flags[@]}" main/render.c tests/pack.c -lm -o out/test-pack
+gcc "${flags[@]}" main/world.c main/render.c tests/pack.c -lm -o out/test-pack
 (cd "$fixture" && "$root/out/test-pack")
 gcc "${flags[@]}" main/world.c main/player.c main/render.c tests/feedback.c -lm -o out/test-feedback
 out/test-feedback
@@ -83,3 +83,8 @@ gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c tes
 mkdir "$fixture/cooling"
 (cd "$fixture/cooling" && "$root/out/test-cooling")
 python3 -B tools/compact_mc2.py "$fixture/cooling/000003ac.MC2" --out-dir "$fixture/export"
+gcc "${flags[@]}" main/world.c main/player.c main/frontier.c main/survival.c main/render.c tests/hydrology.c -lm -o out/test-hydrology
+mkdir "$fixture/hydrology"
+(cd "$fixture/hydrology" && "$root/out/test-hydrology")
+python3 -B tools/compact_mc2.py "$fixture/hydrology/000003b8.MC2" --out-dir "$fixture/export"
+cmp "$fixture/hydrology/000003b8.MC2" "$fixture/export/000003b8.MC2"

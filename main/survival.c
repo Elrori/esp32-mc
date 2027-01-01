@@ -10,20 +10,22 @@ const Item items[ITEM_COUNT]={
     [STONE_PICK]={"STONE PICK",0xc65a,48}, [METAL_PICK]={"COPPER PICK",0x4ed8,96},
     [KILN]={"KILN",0xfba7,1}, [TORCH_ITEM]={"TORCH",0xffa3,STACK},
     [GRAVEL]={"GRAVEL",0x942f,STACK}, [SPONGE]={"SPONGE",0xfec5,STACK},
-    [COBBLE]={"COBBLE",0x8410,STACK}, [OBSIDIAN]={"OBSIDIAN",0x50d1,STACK}
+    [COBBLE]={"COBBLE",0x8410,STACK}, [OBSIDIAN]={"OBSIDIAN",0x50d1,STACK},
+    [WET_SPONGE]={"WET SPONGE",0x9592,STACK}
 };
 const char *const notices[]={"","NEED MATERIAL","STACK FULL","NEED PICK","NO TARGET",
                               "BLOCKED","KILN BUSY","SAVE ERROR","FULL ENERGY","CANNOT USE","PLACE OR APPROACH KILN","RESPAWN"};
 const uint8_t hotbar[BAR_SIZE]={EARTH,SAND,LOG,ROCK,BRICK,KILN,TORCH_ITEM};
 static const uint8_t bag_ids[]={EARTH,SAND,LOG,ROCK,BRICK,COPPER,BAR,FRUIT,MEAL,
-                                 WOOD_PICK,STONE_PICK,METAL_PICK,KILN,TORCH_ITEM,GRAVEL,SPONGE,COBBLE,OBSIDIAN};
+                                 WOOD_PICK,STONE_PICK,METAL_PICK,KILN,TORCH_ITEM,GRAVEL,SPONGE,COBBLE,OBSIDIAN,WET_SPONGE};
 static const Recipe craft[]={
     {WOOD_PICK,18,LOG,2,0,0}, {STONE_PICK,48,ROCK,3,LOG,1},
     {KILN,1,ROCK,5,EARTH,2}, {METAL_PICK,96,BAR,3,LOG,1},
     {TORCH_ITEM,4,LOG,1,FRUIT,1}, {SPONGE,1,FRUIT,3,GRAVEL,1}
 };
 static const Recipe fire[]={
-    {BRICK,3,EARTH,2,LOG,1}, {BAR,1,COPPER,1,LOG,1}, {MEAL,1,FRUIT,2,LOG,1}
+    {BRICK,3,EARTH,2,LOG,1}, {BAR,1,COPPER,1,LOG,1}, {MEAL,1,FRUIT,2,LOG,1},
+    {SPONGE,1,WET_SPONGE,1,LOG,1}
 };
 #define LEN(a) ((int)(sizeof(a)/sizeof(*(a))))
 
@@ -108,7 +110,7 @@ int pack_edit(Pack *p,unsigned mat,bool place)
     if (mat==SLAB || mat==DOUBLE_SLAB) mat=BRICK;
     if (mat==TORCH) mat=TORCH_ITEM;
     if (place) {
-        if (mat==GRAVEL || mat==SPONGE || mat==COBBLE || mat==OBSIDIAN) {
+        if (mat==GRAVEL || mat==SPONGE || mat==WET_SPONGE || mat==COBBLE || mat==OBSIDIAN) {
             if (!p->qty[mat]) return NEED;
             p->qty[mat]--;
             return OKAY;
@@ -124,7 +126,7 @@ int pack_edit(Pack *p,unsigned mat,bool place)
     switch (mat) {
     case GRASS: case SNOW: drop=EARTH; break;
     case PINE: case GOLD: drop=FRUIT; break;
-    case GRAVEL: case SPONGE: case EARTH: case SAND: case BRICK: case LOG: case TORCH_ITEM: break;
+    case GRAVEL: case SPONGE: case WET_SPONGE: case EARTH: case SAND: case BRICK: case LOG: case TORCH_ITEM: break;
     case ROCK: case COPPER: case COBBLE: case OBSIDIAN:
         tool=mine_tool(p,mat);
         if (!tool) return TOOL;
@@ -223,7 +225,7 @@ bool fall_damage(Vitals *life,float distance)
 }
 
 static const uint8_t choices[]={GRASS,EARTH,SAND,SNOW,ROCK,COPPER,LOG,PINE,GOLD,
-                                BRICK,SLAB,FURNACE,TORCH,ICE,WATER,LAVA,GRAVEL,SPONGE,COBBLE,OBSIDIAN};
+                                BRICK,SLAB,FURNACE,TORCH,ICE,WATER,LAVA,GRAVEL,SPONGE,COBBLE,OBSIDIAN,WET_SPONGE};
 
 int build_count(void) { return LEN(choices); }
 int build_choice(int row) { return (unsigned)row<LEN(choices)?choices[row]:AIR; }

@@ -243,6 +243,53 @@ static uint32_t region(int x,int y,int z)
     return 1u<<(((z/SECTION)*(SX/SECTION)+x/SECTION)*(SY/SECTION)+y/SECTION);
 }
 
+static unsigned section_index(int x,int y,int z)
+{
+    return ((z/SECTION)*(SX/SECTION)+x/SECTION)*(SY/SECTION)+y/SECTION;
+}
+
+void surface_copy(World *dst,const World *src)
+{
+    for (int i=0;i<MAX_GROUPS;i++) {
+        dst->streams[i]=src?src->streams[i]:0;
+        if (dst->streams[i]) memcpy(dst->surface[i],src->surface[i],sizeof(dst->surface[i]));
+    }
+}
+
+static unsigned water_byte(int x,int y,int z)
+{
+    return ((z&15)*16+(x&15))*8+((y&15)>>1);
+}
+
+void surface_set(World *w,int x,int y,int z,unsigned level)
+{
+    unsigned i=section_index(x,y,z),shift=(y&1)*4;
+    if (level>=8) level=0;
+    if (!w->streams[i]) {
+        if (!level) return;
+        memset(w->surface[i],0,sizeof(w->surface[i]));
+    }
+    uint8_t *v=&w->surface[i][water_byte(x,y,z)];
+    int old=(*v>>shift)&15;
+    w->streams[i]+=(level!=0)-(old!=0);
+    *v=(*v&~(15u<<shift))|(level<<shift);
+}
+
+// Height in eighths, sampled at a shared world vertex, including seams.
+unsigned water_corner(const World *w,int x,int y,int z)
+{
+    unsigned top=0;
+    if ((unsigned)y>=SY) return 0;
+    for (int a=x-1;a<=x;a++) for (int b=z-1;b<=z;b++) {
+        if ((unsigned)a>=SX || (unsigned)b>=SZ || w->block[b][a][y]!=WATER) continue;
+        unsigned i=section_index(a,y,b);
+        if (!w->streams[i] || (y+1<SY && w->block[b][a][y+1]==WATER)) return 8;
+        unsigned depth=(w->surface[i][water_byte(a,y,b)]>>((y&1)*4))&15;
+        if (8-depth>top) top=8-depth;
+    }
+    return top;
+}
+
 uint32_t mesh_neighbours(int x,int y,int z)
 {
     return region(x,y,z)|region(x+1,y,z)|region(x-1,y,z)|
@@ -274,6 +321,12 @@ static bool build_mesh(World *w,const World *src,const int cell[3],SandSlide sli
     _Static_assert(SX%SECTION==0 && SY%SECTION==0 && SZ%SECTION==0,"whole sections");
     const int size[]={SX,SY,SZ};
     uint16_t mask[SECTION][SECTION];
+    surface_copy(w,src);
+    if (src && cell && !regions) {
+        int x=cell[0],z=cell[2];
+        for (int y=0;y<SY;y++) if (w->block[z][x][y]!=WATER || src->block[z][x][y]!=WATER)
+            surface_set(w,x,y,z,0);
+    }
     // Carry active columns into the staged mesh. Evicted or finished
     // columns return to the ordinary greedy mesh, even for distant edits.
     w->slide_count=0;

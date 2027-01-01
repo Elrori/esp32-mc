@@ -58,5 +58,5 @@ timeout 260 esp-emu --chip esp32s3 --psram-size 8M --firmware build-landscape/es
 grep -q 'op=5 ok=1 disk=0 failed=0' out/flow-probe.log
 grep -q 'scene=4 pattern=0' out/flow-probe.log
 if [[ ${1:-pool} == sponge ]]; then
-    grep -q 'op=5 ok=1 disk=0 failed=0 changes=124 ' out/flow-probe.log
+    grep -q 'op=5 ok=1 disk=0 failed=0 changes=65 ' out/flow-probe.log
 fi

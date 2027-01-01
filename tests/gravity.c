@@ -106,7 +106,7 @@ static void drain(World **src,World **dst,unsigned allowed)
 {
     for (int i=0;i<100 && (flow_pending(&f)&allowed);i++) {
         int n=flow_step(&f,NULL,*src,*dst,&p,allowed);
-        assert(n>=0 && n<=FLOW_BATCH);
+        assert(n>=0 && n<=(allowed==FLOW_DRAIN?SPONGE_LIMIT+1:FLOW_BATCH));
         if (n) {
             World *tmp=*src;*src=*dst;*dst=tmp;
             verify_mesh(*src);
@@ -129,35 +129,26 @@ static void sponges(void)
     assert(mesh_build(&a));
     flow_scan(&f,&a,0,0);
     assert(frontier_edit(&f,&a,&b,0,0,&p,true,SPONGE));
-    assert(b.block[19][16][15]==SPONGE && f.flow.count[2]==123);
+    assert(b.block[19][16][15]==SPONGE && f.flow.count[2]==1);
     World *src=&b,*dst=&a;
+    unsigned before=f.count;
     drain(&src,&dst,FLOW_DRAIN);
-    assert(!flow_pending(&f));
-    for (int x=14;x<=18;x++) for (int z=17;z<=21;z++)
-        for (int y=13;y<=17;y++) assert(src->block[z][x][y]!=WATER);
-    assert(src->block[19][13][15]==WATER);
-    assert(!frontier_edit(&f,src,dst,0,0,&p,true,WATER));
-    src->block[19][19][15]=SPONGE;
-    assert(mesh_build(src));
-    flow_scan(&f,src,0,0);
-    drain(&src,&dst,FLOW_DRAIN);
-    assert(frontier_edit(&f,src,dst,0,0,&p,false,AIR));
-    World *tmp=src;src=dst;dst=tmp;
+    assert(f.count-before==SPONGE_LIMIT+1 && src->block[19][16][15]==WET_SPONGE);
+    assert(!src->block[19][17][15] && src->block[23][22][15]==WATER);
+    assert(flow_pending(&f)==FLOW_WATER);
     drain(&src,&dst,FLOW_WATER);
-    assert(src->block[19][16][15]==WATER && src->block[19][17][15]==AIR);
-    assert(src->block[19][19][15]==SPONGE);
-    src->block[19][18][15]=LAVA;
-    flow_scan(&f,src,0,0);
-    assert(!f.flow.count[2] && (flow_pending(&f)&FLOW_LAVA));
-    // A neighbouring window must respect a sponge just outside its edge.
+    assert(src->block[19][17][15]==WATER && src->block[19][16][15]==WET_SPONGE);
+    // No persistent dry zone. Off-window dry sponges activate on reentry.
     assert(frontier_open(&f,914,NULL));
     assert(frontier_append(&f,(Change){-1,4,45,SPONGE}));
     assert(frontier_append(&f,(Change){0,4,45,WATER}));
-    assert(frontier_window(&f,&a,0,32,0) && flow_pending(&f)==FLOW_DRAIN);
-    assert(flow_step(&f,NULL,&a,&b,&p,FLOW_DRAIN)==1 && !b.block[4][0][13]);
-    assert(frontier_append(&f,(Change){-1,4,45,AIR}));
-    assert(frontier_append(&f,(Change){0,4,45,WATER}));
     assert(frontier_window(&f,&a,0,32,0) && flow_pending(&f)==FLOW_WATER);
+    assert(frontier_window(&f,&a,-16,32,0) && flow_pending(&f)==FLOW_DRAIN);
+    assert(flow_step(&f,NULL,&a,&b,&p,FLOW_DRAIN)==2);
+    assert(!b.block[4][16][13] && b.block[4][15][13]==WET_SPONGE);
+    assert(frontier_window(&f,&a,-16,32,0) && !flow_pending(&f));
+    assert(frontier_append(&f,(Change){0,4,45,WATER}));
+    assert(frontier_window(&f,&a,-16,32,0) && flow_pending(&f)==FLOW_WATER);
 }
 
 int main(void)
@@ -166,5 +157,5 @@ int main(void)
     assert(frontier_open(&f,731,NULL) && frontier_load(&f,&a,-32,-32));
     assert(memchr(a.block,GRAVEL,sizeof(a.block)));
     columns(); inventory(); sponges();
-    puts("Mixed columns, animation pool, inventory, sponge overlap, refill and halo OK");
+    puts("Mixed columns, animation pool, inventory, finite sponge, refill and window reentry OK");
 }
